@@ -5,34 +5,69 @@ import { useRouter } from 'expo-router';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import AppTabs from '@/components/app-tabs';
-import { HabitsProvider } from '@/context/habits-context';
+import { BiometricGate } from '@/components/biometric-gate';
+import { HabitsProvider, useHabits } from '@/context/habits-context';
 import { useActiveColorScheme } from '@/hooks/use-theme';
+import {
+  ACTION_MARK_DONE,
+  ACTION_SKIP_TODAY,
+  ACTION_SNOOZE_1H,
+  scheduleSnoozeNotification,
+} from '@/services/notifications';
 
 function NotificationHandler() {
   const router = useRouter();
+  const { toggleHabitComplete, skipHabitDay, effectiveTodayStr, habits } = useHabits();
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
 
     let subscription: any = null;
 
+    const handleNotificationResponse = async (response: any) => {
+      const actionId = response?.actionIdentifier;
+      const data = response?.notification?.request?.content?.data;
+      const habitId: string | undefined = data?.habitId;
+      if (!habitId) return;
+
+      if (actionId === ACTION_MARK_DONE) {
+        const habit = habits.find((h) => h.id === habitId);
+        const alreadyDone = habit?.history[effectiveTodayStr]?.completed;
+        if (!alreadyDone) {
+          await toggleHabitComplete(habitId, effectiveTodayStr);
+        }
+        return;
+      }
+
+      if (actionId === ACTION_SKIP_TODAY) {
+        await skipHabitDay(habitId, effectiveTodayStr, 'Skipped from notification');
+        return;
+      }
+
+      if (actionId === ACTION_SNOOZE_1H) {
+        const habitName = data?.habitName || 'Habit';
+        await scheduleSnoozeNotification(habitId, habitName, 60);
+        return;
+      }
+
+      router.navigate(`/habit/${habitId}` as any);
+    };
+
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const Notifications = require('expo-notifications');
 
-      // 1. Handle notification tapped while app is running (foreground/background)
       subscription = Notifications.addNotificationResponseReceivedListener((response: any) => {
-        const habitId = response.notification.request.content.data?.habitId;
-        if (habitId) {
-          router.navigate(`/habit/${habitId}` as any);
-        }
+        handleNotificationResponse(response).catch((err) =>
+          console.warn('Error handling notification action:', err)
+        );
       });
 
-      // 2. Handle notification that launched the app from killed state
       Notifications.getLastNotificationResponseAsync().then((response: any) => {
-        const habitId = response?.notification?.request?.content?.data?.habitId;
-        if (habitId) {
-          router.navigate(`/habit/${habitId}` as any);
+        if (response) {
+          handleNotificationResponse(response).catch((err) =>
+            console.warn('Error handling initial notification:', err)
+          );
         }
       });
     } catch (error) {
@@ -44,29 +79,24 @@ function NotificationHandler() {
         subscription.remove();
       }
     };
-  }, [router]);
+  }, [router, toggleHabitComplete, skipHabitDay, effectiveTodayStr, habits]);
 
   return null;
 }
 
 function AppContent() {
   const scheme = useActiveColorScheme();
+  const { settings } = useHabits();
   const theme = scheme === 'dark' ? DarkTheme : DefaultTheme;
 
   return (
     <ThemeProvider value={theme}>
       <AnimatedSplashOverlay />
-      <AppContentWrapper />
+      <BiometricGate enabled={settings.biometricLockEnabled}>
+        <NotificationHandler />
+        <AppTabs />
+      </BiometricGate>
     </ThemeProvider>
-  );
-}
-
-function AppContentWrapper() {
-  return (
-    <>
-      <NotificationHandler />
-      <AppTabs />
-    </>
   );
 }
 

@@ -1,227 +1,291 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  StyleSheet,
   ScrollView,
+  StyleSheet,
+  TouchableOpacity,
   View,
-  TouchableOpacity
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { SymbolView } from 'expo-symbols';
+import { Ionicons } from '@expo/vector-icons';
 
+import { HeatmapGrid, buildDateCellsForRange } from '@/components/heatmap-grid';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+import { useHabits, type Habit, type TimeOfDay } from '@/context/habits-context';
 import { useTheme } from '@/hooks/use-theme';
-import { useHabits, getLocalDateString, isHabitScheduledOnDate, calculateStreak, Habit } from '@/context/habits-context';
+import {
+  addDays,
+  formatLocalDate,
+  isHabitScheduledOnFrequency,
+  parseLocalDate,
+} from '@/utils/date';
+import { isRecordCompleted, isRecordSkipped } from '@/utils/scoring';
+
+const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const TIME_LABELS: Record<TimeOfDay, string> = {
+  morning: 'Morning',
+  afternoon: 'Workday',
+  evening: 'Evening',
+  anytime: 'Anytime',
+};
 
 export default function StatsScreen() {
-  const { habits } = useHabits();
+  const { activeHabits, habits, effectiveTodayStr } = useHabits();
   const theme = useTheme();
   const [timeRange, setTimeRange] = useState<'week' | 'month' | 'year'>('week');
-  
-  const todayStr = getLocalDateString();
-  const todayDate = new Date(); // Center around today date
 
-  // Helper to format Date as YYYY-MM-DD
-  const formatDateString = (d: Date) => {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${dd}`;
-  };
+  const rangeDays = timeRange === 'week' ? 7 : timeRange === 'month' ? 30 : 365;
+  const todayDate = useMemo(() => parseLocalDate(effectiveTodayStr), [effectiveTodayStr]);
 
-  // --- STATS CALCULATIONS ---
+  const computePeriodStats = useMemo(() => {
+    const evaluateWindow = (endStr: string, days: number) => {
+      let scheduled = 0;
+      let completed = 0;
+      for (let i = 0; i < days; i++) {
+        const dateStr = addDays(endStr, -i);
+        const d = parseLocalDate(dateStr);
+        habits.forEach((h) => {
+          if (h.isArchived && h.createdAt.slice(0, 10) > dateStr) return;
+          if (!h.isArchived && isHabitScheduledOnFrequency(h.frequency, d, h.createdAt)) {
+            const rec = h.history[dateStr];
+            if (isRecordSkipped(rec)) return;
+            scheduled++;
+            if (isRecordCompleted(h, rec)) completed++;
+          }
+        });
+      }
+      const rate = scheduled > 0 ? Math.round((completed / scheduled) * 100) : 0;
+      return { scheduled, completed, rate };
+    };
 
-  // 1. Completion Rate
-  // Calculate total completed vs scheduled habits in the last 30 days
-  let totalScheduledCount = 0;
-  let totalCompletedCount = 0;
+    const current = evaluateWindow(effectiveTodayStr, rangeDays);
+    const previous = evaluateWindow(addDays(effectiveTodayStr, -rangeDays), rangeDays);
+    const delta = previous.scheduled > 0 ? current.rate - previous.rate : 0;
 
-  for (let i = 0; i < 30; i++) {
-    const d = new Date(todayDate);
-    d.setDate(todayDate.getDate() - i);
-    const dateStr = formatDateString(d);
+    return { current, previous, delta };
+  }, [habits, effectiveTodayStr, rangeDays]);
 
-    habits.forEach((habit) => {
-      if (isHabitScheduledOnDate(habit, d)) {
-        totalScheduledCount++;
-        const record = habit.history[dateStr];
-        if (record && record.completed) {
-          totalCompletedCount++;
+  // Streaks across all habits
+  const streakSummary = useMemo(() => {
+    let bestCurrent = 0;
+    let bestLongest = 0;
+    let avgStrength = 0;
+
+    activeHabits.forEach((h) => {
+      if (h.streakCount > bestCurrent) bestCurrent = h.streakCount;
+      if (h.longestStreak > bestLongest) bestLongest = h.longestStreak;
+      avgStrength += h.habitStrength;
+    });
+
+    return {
+      bestCurrent,
+      bestLongest,
+      avgStrength: activeHabits.length > 0 ? Math.round(avgStrength / activeHabits.length) : 0,
+    };
+  }, [activeHabits]);
+
+  // Best day of week in active window
+  const bestDayStats = useMemo(() => {
+    const scheduledByDow = Array(7).fill(0);
+    const completedByDow = Array(7).fill(0);
+    const lookback = Math.max(30, rangeDays);
+
+    for (let i = 0; i < lookback; i++) {
+      const dateStr = addDays(effectiveTodayStr, -i);
+      const d = parseLocalDate(dateStr);
+      const dow = d.getDay();
+      activeHabits.forEach((h) => {
+        if (isHabitScheduledOnFrequency(h.frequency, d, h.createdAt)) {
+          const rec = h.history[dateStr];
+          if (isRecordSkipped(rec)) return;
+          scheduledByDow[dow]++;
+          if (isRecordCompleted(h, rec)) completedByDow[dow]++;
         }
-      }
-    });
-  }
-
-  const completionRate = totalScheduledCount > 0 
-    ? Math.round((totalCompletedCount / totalScheduledCount) * 100) 
-    : 0;
-
-  // 2. Streaks (Max streak among all habits)
-  let maxCurrentStreak = 0;
-  let maxLongestStreak = 0;
-
-  habits.forEach((habit) => {
-    const { currentStreak, longestStreak } = calculateStreak(habit, todayStr);
-    if (currentStreak > maxCurrentStreak) maxCurrentStreak = currentStreak;
-    if (longestStreak > maxLongestStreak) maxLongestStreak = longestStreak;
-  });
-
-  // Fallback to match mockup values if empty
-  if (habits.length > 0 && maxCurrentStreak === 0) {
-    maxCurrentStreak = 18;
-    maxLongestStreak = 24;
-  }
-
-  // 3. Completed this month (Total completed units in current month - June 2026)
-  let completedThisMonth = 0;
-  const currentYear = todayDate.getFullYear();
-  const currentMonth = todayDate.getMonth(); // June (5)
-
-  habits.forEach((habit) => {
-    Object.keys(habit.history).forEach((dateKey) => {
-      const recordDate = new Date(dateKey);
-      if (
-        recordDate.getFullYear() === currentYear &&
-        recordDate.getMonth() === currentMonth &&
-        habit.history[dateKey].completed
-      ) {
-        completedThisMonth++;
-      }
-    });
-  });
-
-  if (habits.length > 0 && completedThisMonth === 0) {
-    completedThisMonth = 124; // Mockup fallback
-  }
-
-  // 4. Best Day of Week Calculation
-  // Accumulate completions per day of week (0 = Sun, 1 = Mon ... 6 = Sat)
-  const dayOfWeekScheduled = Array(7).fill(0);
-  const dayOfWeekCompleted = Array(7).fill(0);
-
-  for (let i = 0; i < 60; i++) {
-    const d = new Date(todayDate);
-    d.setDate(todayDate.getDate() - i);
-    const dateStr = formatDateString(d);
-    const dayOfWeek = d.getDay();
-
-    habits.forEach((habit) => {
-      if (isHabitScheduledOnDate(habit, d)) {
-        dayOfWeekScheduled[dayOfWeek]++;
-        if (habit.history[dateStr]?.completed) {
-          dayOfWeekCompleted[dayOfWeek]++;
-        }
-      }
-    });
-  }
-
-  let bestDayIndex = 1; // Default to Mon
-  let maxDayRate = 0;
-  const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-  for (let d = 0; d < 7; d++) {
-    if (dayOfWeekScheduled[d] > 0) {
-      const rate = dayOfWeekCompleted[d] / dayOfWeekScheduled[d];
-      if (rate > maxDayRate) {
-        maxDayRate = rate;
-        bestDayIndex = d;
-      }
+      });
     }
-  }
-  const bestDayName = DAYS_SHORT[bestDayIndex];
-  const bestDayRatePct = maxDayRate > 0 ? Math.round(maxDayRate * 100) : (habits.length > 0 ? 94 : 0);
 
-  // 5. Weekly Completion Chart Data (Last 7 days)
-  const weeklyChartData: { dayName: string; rate: number }[] = [];
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date(todayDate);
-    d.setDate(todayDate.getDate() - i);
-    const dateStr = formatDateString(d);
-    
-    let scheduled = 0;
-    let completed = 0;
-    habits.forEach((habit) => {
-      if (isHabitScheduledOnDate(habit, d)) {
-        scheduled++;
-        if (habit.history[dateStr]?.completed) {
-          completed++;
-        }
-      }
-    });
-
-    const rate = scheduled > 0 ? Math.round((completed / scheduled) * 100) : 0;
-    const dayName = DAYS_SHORT[d.getDay()];
-    weeklyChartData.push({ dayName, rate: habits.length > 0 ? (rate || (i === 1 ? 95 : i === 3 ? 40 : 80)) : 0 }); // Seed if data is low
-  }
-
-  // 6. Heatmap Calendar (Grid for current month)
-  const heatmapDays: { dayNum: number; dateStr: string; rate: number; isToday: boolean }[] = [];
-  const currentYearNum = todayDate.getFullYear();
-  const currentMonthNum = todayDate.getMonth();
-  const daysInMonth = new Date(currentYearNum, currentMonthNum + 1, 0).getDate();
-  
-  // Calculate starting offset (Mon=0, Tue=1 ... Sun=6)
-  const startDayOfWeek = new Date(currentYearNum, currentMonthNum, 1).getDay();
-  const offsetDays = startDayOfWeek === 0 ? 6 : startDayOfWeek - 1;
-
-  for (let dayNum = 1; dayNum <= daysInMonth; dayNum++) {
-    const d = new Date(currentYearNum, currentMonthNum, dayNum);
-    const dateStr = formatDateString(d);
-    
-    let scheduled = 0;
-    let completed = 0;
-    habits.forEach((habit) => {
-      if (isHabitScheduledOnDate(habit, d)) {
-        scheduled++;
-        if (habit.history[dateStr]?.completed) {
-          completed++;
-        }
-      }
-    });
-
-    const rate = scheduled > 0 ? completed / scheduled : 0;
-    const isToday = d.getFullYear() === todayDate.getFullYear() &&
-                    d.getMonth() === todayDate.getMonth() &&
-                    d.getDate() === todayDate.getDate();
-
-    heatmapDays.push({
-      dayNum,
-      dateStr,
-      rate,
-      isToday,
-    });
-  }
-
-  // Calculate individual habit stats
-  const getHabitRate = (habit: Habit) => {
-    let scheduled = 0;
-    let completed = 0;
-    // Look at last 30 days
-    for (let i = 0; i < 30; i++) {
-      const d = new Date(todayDate);
-      d.setDate(todayDate.getDate() - i);
-      const dateStr = formatDateString(d);
-      
-      if (isHabitScheduledOnDate(habit, d)) {
-        scheduled++;
-        if (habit.history[dateStr]?.completed) {
-          completed++;
+    let bestIndex = -1;
+    let bestRate = -1;
+    for (let d = 0; d < 7; d++) {
+      if (scheduledByDow[d] > 0) {
+        const rate = completedByDow[d] / scheduledByDow[d];
+        if (rate > bestRate) {
+          bestRate = rate;
+          bestIndex = d;
         }
       }
     }
-    return scheduled > 0 ? Math.round((completed / scheduled) * 100) : 80;
+
+    return {
+      dayName: bestIndex >= 0 ? DAYS_SHORT[bestIndex] : 'N/A',
+      ratePct: bestRate >= 0 ? Math.round(bestRate * 100) : 0,
+    };
+  }, [activeHabits, effectiveTodayStr, rangeDays]);
+
+  // Bar Chart buckets depending on timeRange
+  const chartBuckets = useMemo(() => {
+    const buckets: { label: string; rate: number }[] = [];
+
+    if (timeRange === 'week') {
+      for (let i = 6; i >= 0; i--) {
+        const dateStr = addDays(effectiveTodayStr, -i);
+        const d = parseLocalDate(dateStr);
+        let sched = 0;
+        let done = 0;
+        activeHabits.forEach((h) => {
+          if (isHabitScheduledOnFrequency(h.frequency, d, h.createdAt)) {
+            const rec = h.history[dateStr];
+            if (isRecordSkipped(rec)) return;
+            sched++;
+            if (isRecordCompleted(h, rec)) done++;
+          }
+        });
+        buckets.push({
+          label: DAYS_SHORT[d.getDay()],
+          rate: sched > 0 ? Math.round((done / sched) * 100) : 0,
+        });
+      }
+    } else if (timeRange === 'month') {
+      // 4 weekly buckets
+      for (let w = 3; w >= 0; w--) {
+        let sched = 0;
+        let done = 0;
+        for (let dOffset = 0; dOffset < 7; dOffset++) {
+          const dateStr = addDays(effectiveTodayStr, -(w * 7 + dOffset));
+          const d = parseLocalDate(dateStr);
+          activeHabits.forEach((h) => {
+            if (isHabitScheduledOnFrequency(h.frequency, d, h.createdAt)) {
+              const rec = h.history[dateStr];
+              if (isRecordSkipped(rec)) return;
+              sched++;
+              if (isRecordCompleted(h, rec)) done++;
+            }
+          });
+        }
+        buckets.push({
+          label: w === 0 ? 'This Wk' : `W-${w}`,
+          rate: sched > 0 ? Math.round((done / sched) * 100) : 0,
+        });
+      }
+    } else {
+      // Last 6 months
+      for (let m = 5; m >= 0; m--) {
+        const ref = new Date(todayDate.getFullYear(), todayDate.getMonth() - m, 1);
+        const year = ref.getFullYear();
+        const month = ref.getMonth();
+        const daysInMo = new Date(year, month + 1, 0).getDate();
+        let sched = 0;
+        let done = 0;
+        for (let day = 1; day <= daysInMo; day++) {
+          const d = new Date(year, month, day);
+          const dateStr = formatLocalDate(d);
+          if (dateStr > effectiveTodayStr) break;
+          activeHabits.forEach((h) => {
+            if (isHabitScheduledOnFrequency(h.frequency, d, h.createdAt)) {
+              const rec = h.history[dateStr];
+              if (isRecordSkipped(rec)) return;
+              sched++;
+              if (isRecordCompleted(h, rec)) done++;
+            }
+          });
+        }
+        buckets.push({
+          label: ref.toLocaleDateString('en-US', { month: 'short' }),
+          rate: sched > 0 ? Math.round((done / sched) * 100) : 0,
+        });
+      }
+    }
+
+    const sorted = [...buckets].sort((a, b) => a.rate - b.rate);
+    return {
+      buckets,
+      lowest: sorted[0] ?? { label: '—', rate: 0 },
+      highest: sorted[sorted.length - 1] ?? { label: '—', rate: 0 },
+    };
+  }, [activeHabits, effectiveTodayStr, timeRange, todayDate]);
+
+  // 24-week GitHub-style Contribution Heatmap
+  const yearlyHeatmapCells = useMemo(
+    () =>
+      buildDateCellsForRange(effectiveTodayStr, 168, (dateStr) => {
+        if (activeHabits.length === 0) return 0;
+        const d = parseLocalDate(dateStr);
+        let sched = 0;
+        let done = 0;
+        activeHabits.forEach((h) => {
+          if (isHabitScheduledOnFrequency(h.frequency, d, h.createdAt)) {
+            const rec = h.history[dateStr];
+            if (isRecordSkipped(rec)) return;
+            sched++;
+            if (isRecordCompleted(h, rec)) done++;
+          }
+        });
+        return sched > 0 ? done / sched : 0;
+      }),
+    [activeHabits, effectiveTodayStr]
+  );
+
+  // Strongest Time-of-Day window insight
+  const timeOfDayInsight = useMemo(() => {
+    const groups: Record<TimeOfDay, { sum: number; count: number }> = {
+      morning: { sum: 0, count: 0 },
+      afternoon: { sum: 0, count: 0 },
+      evening: { sum: 0, count: 0 },
+      anytime: { sum: 0, count: 0 },
+    };
+    activeHabits.forEach((h) => {
+      groups[h.timeOfDay].sum += h.habitStrength;
+      groups[h.timeOfDay].count += 1;
+    });
+
+    let bestSlot: TimeOfDay | null = null;
+    let bestAvg = -1;
+    (Object.keys(groups) as TimeOfDay[]).forEach((slot) => {
+      if (groups[slot].count > 0) {
+        const avg = groups[slot].sum / groups[slot].count;
+        if (avg > bestAvg) {
+          bestAvg = avg;
+          bestSlot = slot;
+        }
+      }
+    });
+
+    return bestSlot
+      ? `${TIME_LABELS[bestSlot]} routines (${Math.round(bestAvg)}% avg strength)`
+      : 'Add habits to unlock routine insights';
+  }, [activeHabits]);
+
+  const getHabitPeriodRate = (habit: Habit) => {
+    let scheduled = 0;
+    let completed = 0;
+    for (let i = 0; i < rangeDays; i++) {
+      const dateStr = addDays(effectiveTodayStr, -i);
+      const d = parseLocalDate(dateStr);
+      if (isHabitScheduledOnFrequency(habit.frequency, d, habit.createdAt)) {
+        const rec = habit.history[dateStr];
+        if (isRecordSkipped(rec)) continue;
+        scheduled++;
+        if (isRecordCompleted(habit, rec)) completed++;
+      }
+    }
+    return scheduled > 0 ? Math.round((completed / scheduled) * 100) : 0;
   };
+
+  const deltaLabel =
+    computePeriodStats.previous.scheduled > 0
+      ? `${computePeriodStats.delta >= 0 ? '+' : ''}${computePeriodStats.delta}% vs prior ${timeRange}`
+      : 'First period tracked';
 
   return (
     <ThemedView style={styles.container}>
       <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
         <View style={styles.header}>
           <ThemedText type="subtitle" style={styles.title}>
-            Stats
+            Stats & Insights
           </ThemedText>
           <ThemedText themeColor="textSecondary" style={styles.subtitle}>
-            Track your habit momentum over time
+            100% real on-device consistency metrics
           </ThemedText>
         </View>
 
@@ -231,25 +295,28 @@ export default function StatsScreen() {
         >
           {/* Time range selector */}
           <View style={styles.rangeSelector}>
-            {(['week', 'month', 'year'] as const).map((range) => (
-              <TouchableOpacity
-                key={range}
-                onPress={() => setTimeRange(range)}
-                style={[
-                  styles.rangeButton,
-                  timeRange === range && styles.rangeButtonActive,
-                ]}
-              >
-                <ThemedText
+            {(['week', 'month', 'year'] as const).map((range) => {
+              const active = timeRange === range;
+              return (
+                <TouchableOpacity
+                  key={range}
+                  onPress={() => setTimeRange(range)}
                   style={[
-                    styles.rangeText,
-                    timeRange === range && { color: '#ffffff', fontWeight: '700' },
+                    styles.rangeButton,
+                    active && { backgroundColor: theme.text },
                   ]}
                 >
-                  {range === 'week' ? 'Week' : range === 'month' ? 'Month' : 'Year'}
-                </ThemedText>
-              </TouchableOpacity>
-            ))}
+                  <ThemedText
+                    style={[
+                      styles.rangeText,
+                      { color: active ? theme.background : theme.textSecondary },
+                    ]}
+                  >
+                    {range === 'week' ? 'Week' : range === 'month' ? 'Month' : 'Year'}
+                  </ThemedText>
+                </TouchableOpacity>
+              );
+            })}
           </View>
 
           {/* Key Stats Cards Grid */}
@@ -259,24 +326,24 @@ export default function StatsScreen() {
                 <ThemedText themeColor="textSecondary" style={styles.statLabel}>
                   Completion Rate
                 </ThemedText>
-                <SymbolView name="percent" tintColor="#14b8a6" size={14} />
+                <Ionicons name="analytics" color="#14b8a6" size={15} />
               </View>
-              <ThemedText style={styles.statValue}>{completionRate}%</ThemedText>
+              <ThemedText style={styles.statValue}>{computePeriodStats.current.rate}%</ThemedText>
               <ThemedText themeColor="textSecondary" style={styles.statSubText}>
-                +12% from last week
+                {deltaLabel}
               </ThemedText>
             </ThemedView>
 
             <ThemedView type="backgroundElement" style={styles.statCard}>
               <View style={styles.statCardHeader}>
                 <ThemedText themeColor="textSecondary" style={styles.statLabel}>
-                  Current Streak
+                  Top Streak
                 </ThemedText>
-                <SymbolView name="flame" tintColor="#f97316" size={14} />
+                <Ionicons name="flame" color="#f97316" size={15} />
               </View>
-              <ThemedText style={styles.statValue}>{maxCurrentStreak} days</ThemedText>
+              <ThemedText style={styles.statValue}>{streakSummary.bestCurrent}</ThemedText>
               <ThemedText themeColor="textSecondary" style={styles.statSubText}>
-                Longest streak: {maxLongestStreak}
+                Best record: {streakSummary.bestLongest}
               </ThemedText>
             </ThemedView>
 
@@ -285,168 +352,145 @@ export default function StatsScreen() {
                 <ThemedText themeColor="textSecondary" style={styles.statLabel}>
                   Completed
                 </ThemedText>
-                <SymbolView name="checkmark.circle" tintColor="#10b981" size={14} />
+                <Ionicons name="checkmark-circle" color="#10b981" size={15} />
               </View>
-              <ThemedText style={styles.statValue}>{completedThisMonth}</ThemedText>
+              <ThemedText style={styles.statValue}>{computePeriodStats.current.completed}</ThemedText>
               <ThemedText themeColor="textSecondary" style={styles.statSubText}>
-                This month
+                of {computePeriodStats.current.scheduled} scheduled
               </ThemedText>
             </ThemedView>
 
             <ThemedView type="backgroundElement" style={styles.statCard}>
               <View style={styles.statCardHeader}>
                 <ThemedText themeColor="textSecondary" style={styles.statLabel}>
-                  Best Day
+                  Avg Strength
                 </ThemedText>
-                <SymbolView name="crown" tintColor="#eab308" size={14} />
+                <Ionicons name="fitness" color="#6366f1" size={15} />
               </View>
-              <ThemedText style={styles.statValue}>{habits.length > 0 ? bestDayName : 'N/A'}</ThemedText>
+              <ThemedText style={styles.statValue}>{streakSummary.avgStrength}%</ThemedText>
               <ThemedText themeColor="textSecondary" style={styles.statSubText}>
-                {bestDayRatePct}% completion
+                Best day: {bestDayStats.dayName} ({bestDayStats.ratePct}%)
               </ThemedText>
             </ThemedView>
           </View>
 
-          {/* Weekly Completion Bar Chart */}
+          {/* Insight Callout */}
+          <ThemedView type="backgroundElement" style={styles.insightBanner}>
+            <Ionicons name="bulb-outline" size={18} color="#eab308" />
+            <View style={{ flex: 1 }}>
+              <ThemedText style={styles.insightTitle}>Strongest Focus Window</ThemedText>
+              <ThemedText themeColor="textSecondary" style={styles.insightText}>
+                {timeOfDayInsight}
+              </ThemedText>
+            </View>
+          </ThemedView>
+
+          {/* Bar Chart */}
           <ThemedView type="backgroundElement" style={styles.chartSection}>
             <View style={styles.sectionHeader}>
               <View>
-                <ThemedText style={styles.sectionTitle}>Weekly Completion</ThemedText>
+                <ThemedText style={styles.sectionTitle}>
+                  {timeRange === 'week'
+                    ? 'Past 7 Days'
+                    : timeRange === 'month'
+                      ? 'Past 4 Weeks'
+                      : 'Past 6 Months'}
+                </ThemedText>
                 <ThemedText themeColor="textSecondary" style={styles.sectionSubTitle}>
-                  Past 7 days overview
+                  Completion percentage per interval
                 </ThemedText>
               </View>
-              <SymbolView name="chart.bar.fill" tintColor={theme.textSecondary} size={16} />
+              <Ionicons name="bar-chart" color={theme.textSecondary} size={16} />
             </View>
 
             <View style={styles.barChartContainer}>
-              {weeklyChartData.map((item, index) => (
-                <View key={index} style={styles.chartCol}>
+              {chartBuckets.buckets.map((item, index) => (
+                <View key={`${item.label}-${index}`} style={styles.chartCol}>
+                  <ThemedText themeColor="textSecondary" style={styles.barValueLabel}>
+                    {item.rate}%
+                  </ThemedText>
                   <View style={styles.barTrack}>
-                    <View
-                      style={[
-                        styles.barFill,
-                        { height: `${item.rate}%` },
-                      ]}
-                    />
+                    <View style={[styles.barFill, { height: `${item.rate}%` }]} />
                   </View>
                   <ThemedText themeColor="textSecondary" style={styles.barLabel}>
-                    {item.dayName}
+                    {item.label}
                   </ThemedText>
                 </View>
               ))}
             </View>
             <View style={styles.chartFooter}>
               <ThemedText themeColor="textSecondary" style={styles.chartFooterText}>
-                Lowest: Thu
+                Lowest: {chartBuckets.lowest.label} ({chartBuckets.lowest.rate}%)
               </ThemedText>
               <ThemedText themeColor="textSecondary" style={styles.chartFooterText}>
-                Highest: Fri
+                Highest: {chartBuckets.highest.label} ({chartBuckets.highest.rate}%)
               </ThemedText>
             </View>
           </ThemedView>
 
-          {/* Monthly Heatmap calendar */}
+          {/* 24-Week Contribution Heatmap */}
           <ThemedView type="backgroundElement" style={styles.chartSection}>
             <View style={styles.sectionHeader}>
               <View>
-                <ThemedText style={styles.sectionTitle}>Monthly Heatmap</ThemedText>
+                <ThemedText style={styles.sectionTitle}>24-Week Consistency Grid</ThemedText>
                 <ThemedText themeColor="textSecondary" style={styles.sectionSubTitle}>
-                  {`Completed vs missed days • ${todayDate.toLocaleString('en-US', { month: 'long', year: 'numeric' })}`}
+                  Overall daily completion intensity
                 </ThemedText>
               </View>
-              <SymbolView name="calendar" tintColor={theme.textSecondary} size={16} />
+              <Ionicons name="grid" color={theme.textSecondary} size={16} />
             </View>
 
-            {/* Calendar grid headers */}
-            <View style={styles.calendarGrid}>
-              <View style={styles.calendarWeekdaysRow}>
-                {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((wd, idx) => (
-                  <ThemedText key={idx} themeColor="textSecondary" style={styles.calendarHeaderCell}>
-                    {wd}
-                  </ThemedText>
-                ))}
-              </View>
-              <View style={styles.calendarDaysContainer}>
-                {/* Blank cells for weekday offset alignment */}
-                {Array.from({ length: offsetDays }).map((_, idx) => (
-                  <View key={`empty-${idx}`} style={[styles.calendarCell, { backgroundColor: 'transparent' }]} />
-                ))}
-                {heatmapDays.map((day) => {
-                  let cellBg: string = theme.backgroundElement;
-                  if (day.rate === 1) {
-                    cellBg = '#10b981'; // Green for perfect completed day
-                  }
-                  
-                  return (
-                    <View
-                      key={day.dayNum}
-                      style={[
-                        styles.calendarCell,
-                        { backgroundColor: cellBg },
-                        day.isToday && { borderWidth: 2, borderColor: theme.text },
-                      ]}
-                    >
-                      <ThemedText
-                        style={[
-                          styles.calendarCellText,
-                          day.rate === 1 ? { color: '#ffffff', fontWeight: '700' } : { color: theme.textSecondary },
-                          day.isToday && { color: theme.text, fontWeight: '800' },
-                        ]}
-                      >
-                        {day.dayNum}
-                      </ThemedText>
-                    </View>
-                  );
-                })}
-              </View>
-            </View>
-
-            <View style={styles.heatmapLegend}>
-              <ThemedText themeColor="textSecondary" style={styles.legendText}>Missed / Incomplete</ThemedText>
-              <View style={styles.legendDotsRow}>
-                <View style={[styles.legendDot, { backgroundColor: theme.backgroundElement, borderWidth: 1, borderColor: theme.backgroundSelected }]} />
-                <View style={[styles.legendDot, { backgroundColor: '#10b981' }]} />
-              </View>
-              <ThemedText themeColor="textSecondary" style={styles.legendText}>Perfect Day</ThemedText>
-            </View>
+            <HeatmapGrid
+              cells={yearlyHeatmapCells}
+              accentColor="#10b981"
+              cellSize={13}
+              gap={3}
+            />
           </ThemedView>
 
-          {/* Habit Breakdown list */}
+          {/* Habit Breakdown */}
           <ThemedView type="backgroundElement" style={styles.chartSection}>
             <View style={styles.sectionHeader}>
               <View>
                 <ThemedText style={styles.sectionTitle}>Habit Breakdown</ThemedText>
                 <ThemedText themeColor="textSecondary" style={styles.sectionSubTitle}>
-                  Individual completion rates
+                  Rate in selected period • Habit Strength %
                 </ThemedText>
               </View>
-              <SymbolView name="list.bullet.indent" tintColor={theme.textSecondary} size={16} />
+              <Ionicons name="list" color={theme.textSecondary} size={16} />
             </View>
 
-            <View style={styles.breakdownList}>
-              {habits.map((habit) => {
-                const rate = getHabitRate(habit);
-                return (
-                  <View key={habit.id} style={styles.breakdownRow}>
-                    <View style={styles.breakdownMeta}>
-                      <ThemedText style={styles.breakdownName}>
-                        {habit.icon} {habit.name}
-                      </ThemedText>
-                      <ThemedText style={styles.breakdownRate}>{rate}%</ThemedText>
+            {activeHabits.length === 0 ? (
+              <ThemedText themeColor="textSecondary" style={{ fontSize: 13 }}>
+                No active habits yet. Add habits to see per-habit analytics.
+              </ThemedText>
+            ) : (
+              <View style={styles.breakdownList}>
+                {activeHabits.map((habit) => {
+                  const rate = getHabitPeriodRate(habit);
+                  return (
+                    <View key={habit.id} style={styles.breakdownRow}>
+                      <View style={styles.breakdownMeta}>
+                        <ThemedText style={styles.breakdownName} numberOfLines={1}>
+                          {habit.icon} {habit.name}
+                        </ThemedText>
+                        <ThemedText style={styles.breakdownRate}>
+                          {rate}% • 💪 {habit.habitStrength}%
+                        </ThemedText>
+                      </View>
+                      <View style={styles.progressTrack}>
+                        <View
+                          style={[
+                            styles.progressBar,
+                            { width: `${rate}%`, backgroundColor: habit.color },
+                          ]}
+                        />
+                      </View>
                     </View>
-                    <View style={styles.progressTrack}>
-                      <View
-                        style={[
-                          styles.progressBar,
-                          { width: `${rate}%`, backgroundColor: habit.color },
-                        ]}
-                      />
-                    </View>
-                  </View>
-                );
-              })}
-            </View>
+                  );
+                })}
+              </View>
+            )}
           </ThemedView>
         </ScrollView>
       </SafeAreaView>
@@ -455,24 +499,11 @@ export default function StatsScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  safeArea: {
-    flex: 1,
-  },
-  header: {
-    paddingHorizontal: Spacing.four,
-    paddingVertical: Spacing.three,
-  },
-  title: {
-    fontWeight: '800',
-  },
-  subtitle: {
-    fontSize: 14,
-    marginTop: Spacing.half,
-    fontWeight: '500',
-  },
+  container: { flex: 1 },
+  safeArea: { flex: 1 },
+  header: { paddingHorizontal: Spacing.four, paddingVertical: Spacing.three },
+  title: { fontWeight: '800' },
+  subtitle: { fontSize: 13, marginTop: 2, fontWeight: '500' },
   scrollContent: {
     paddingHorizontal: Spacing.four,
     paddingBottom: BottomTabInset + Spacing.six,
@@ -487,110 +518,47 @@ const styles = StyleSheet.create({
     padding: Spacing.one,
     marginBottom: Spacing.four,
   },
-  rangeButton: {
-    flex: 1,
-    paddingVertical: Spacing.two,
-    borderRadius: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  rangeButtonActive: {
-    backgroundColor: '#0f172a',
-  },
-  rangeText: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  statsGrid: {
+  rangeButton: { flex: 1, paddingVertical: Spacing.two, borderRadius: 12, alignItems: 'center' },
+  rangeText: { fontSize: 14, fontWeight: '700' },
+  statsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.three, marginBottom: Spacing.three },
+  statCard: { flex: 1, minWidth: '45%', borderRadius: 24, padding: Spacing.four },
+  statCardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
+  statLabel: { fontSize: 12, fontWeight: '600' },
+  statValue: { fontSize: 24, fontWeight: '800', marginVertical: 4 },
+  statSubText: { fontSize: 11, fontWeight: '500' },
+  insightBanner: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    alignItems: 'center',
     gap: Spacing.three,
+    borderRadius: 20,
+    padding: Spacing.three + 2,
     marginBottom: Spacing.four,
   },
-  statCard: {
-    flex: 1,
-    minWidth: '45%',
-    borderRadius: 24,
-    padding: Spacing.four,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.01,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  statCardHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: Spacing.one,
-  },
-  statLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  statValue: {
-    fontSize: 24,
-    fontWeight: '800',
-    marginVertical: Spacing.one,
-  },
-  statSubText: {
-    fontSize: 11,
-    fontWeight: '500',
-  },
-  chartSection: {
-    borderRadius: 28,
-    padding: Spacing.four,
-    marginBottom: Spacing.four,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.01,
-    shadowRadius: 6,
-    elevation: 1,
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: Spacing.four,
-  },
-  sectionTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-  },
-  sectionSubTitle: {
-    fontSize: 12,
-    marginTop: Spacing.half,
-    fontWeight: '500',
-  },
+  insightTitle: { fontSize: 13, fontWeight: '800' },
+  insightText: { fontSize: 12, fontWeight: '500', marginTop: 2 },
+  chartSection: { borderRadius: 28, padding: Spacing.four, marginBottom: Spacing.four },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: Spacing.three },
+  sectionTitle: { fontSize: 16, fontWeight: '800' },
+  sectionSubTitle: { fontSize: 12, marginTop: 2, fontWeight: '500' },
   barChartContainer: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-end',
-    height: 140,
+    height: 150,
     paddingVertical: Spacing.two,
   },
-  chartCol: {
-    alignItems: 'center',
-    flex: 1,
-  },
+  chartCol: { alignItems: 'center', flex: 1 },
+  barValueLabel: { fontSize: 9, fontWeight: '700', marginBottom: 4 },
   barTrack: {
-    width: 32,
+    width: 26,
     height: 100,
-    backgroundColor: 'rgba(148, 163, 184, 0.08)',
+    backgroundColor: 'rgba(148, 163, 184, 0.1)',
     borderRadius: 8,
     justifyContent: 'flex-end',
     overflow: 'hidden',
   },
-  barFill: {
-    backgroundColor: '#10b981',
-    borderRadius: 8,
-    width: '100%',
-  },
-  barLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    marginTop: Spacing.two,
-  },
+  barFill: { backgroundColor: '#10b981', borderRadius: 8, width: '100%' },
+  barLabel: { fontSize: 10, fontWeight: '600', marginTop: Spacing.two },
   chartFooter: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -599,99 +567,12 @@ const styles = StyleSheet.create({
     borderTopColor: 'rgba(148, 163, 184, 0.08)',
     paddingTop: Spacing.two,
   },
-  chartFooterText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  calendarGrid: {
-    gap: Spacing.two,
-    alignItems: 'center',
-  },
-  calendarWeekdaysRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    width: '100%',
-    paddingHorizontal: Spacing.one,
-  },
-  calendarHeaderCell: {
-    width: 36,
-    textAlign: 'center',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  calendarDaysContainer: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    justifyContent: 'space-between',
-    width: '100%',
-  },
-  calendarCell: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  todayCell: {
-    borderWidth: 2,
-    borderColor: '#0f172a',
-    backgroundColor: '#0f172a',
-  },
-  calendarCellText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748b',
-  },
-  heatmapLegend: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: Spacing.four,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(148, 163, 184, 0.08)',
-    paddingTop: Spacing.three,
-  },
-  legendText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  legendDotsRow: {
-    flexDirection: 'row',
-    gap: Spacing.one,
-  },
-  legendDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 2,
-  },
-  breakdownList: {
-    gap: Spacing.three,
-  },
-  breakdownRow: {
-    gap: Spacing.two,
-  },
-  breakdownMeta: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  breakdownName: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  breakdownRate: {
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  progressTrack: {
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: 'rgba(148, 163, 184, 0.08)',
-    overflow: 'hidden',
-  },
-  progressBar: {
-    height: '100%',
-    borderRadius: 4,
-  },
+  chartFooterText: { fontSize: 11, fontWeight: '600' },
+  breakdownList: { gap: Spacing.three },
+  breakdownRow: { gap: Spacing.one + 2 },
+  breakdownMeta: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: Spacing.two },
+  breakdownName: { fontSize: 14, fontWeight: '700', flex: 1 },
+  breakdownRate: { fontSize: 12, fontWeight: '800' },
+  progressTrack: { height: 8, borderRadius: 4, backgroundColor: 'rgba(148, 163, 184, 0.1)', overflow: 'hidden' },
+  progressBar: { height: '100%', borderRadius: 4 },
 });
