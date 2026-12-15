@@ -22,12 +22,15 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   theme: 'light',
   units: 'metric',
   language: 'English',
-  dailyGoalTarget: 5,
-  weeklyObjective: 35,
+  dailyGoalTarget: 0, // 0 = auto-match scheduled habits for the day
+  weeklyObjective: 0, // 0 = auto-match scheduled habits for the week
   dayCutoffHour: 0,
   hapticsEnabled: true,
   soundEnabled: true,
   biometricLockEnabled: false,
+  noShortsEnabled: false,
+  shortsAllowanceLimit: 0,
+  shortsWatchedCount: 0,
   lastAutoBackupDate: null,
   notifications: {
     reminders: true,
@@ -37,7 +40,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
     streakAlertTime: '08:30 PM',
   },
   profile: {
-    name: 'Focus Builder',
+    name: '',
     avatar: 'preset:spark',
     memberSince: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
   },

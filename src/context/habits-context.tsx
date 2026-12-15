@@ -39,6 +39,11 @@ import {
   syncSystemSummaryNotifications,
 } from '@/services/notifications';
 import { writeRollingAutoBackup } from '@/services/backup';
+import {
+  getNoShortsState,
+  setNoShortsAllowance,
+  syncNoShortsEnabled,
+} from '@/services/no-shorts';
 import { triggerLightHaptic, triggerSuccessHaptic } from '@/utils/haptics';
 
 export type {
@@ -148,6 +153,22 @@ export function HabitsProvider({ children }: { children: React.ReactNode }) {
         setHabits(data.habits);
         setSettings(data.settings);
         setStorageBackend(data.storageBackend);
+        if (data.settings.shortsAllowanceLimit > 0 && data.settings.noShortsEnabled) {
+          setNoShortsAllowance(data.settings.shortsAllowanceLimit).catch(() => {});
+        } else {
+          syncNoShortsEnabled(data.settings.noShortsEnabled).catch(() => {});
+        }
+        const nativeState = await getNoShortsState();
+        if (nativeState && mounted) {
+          const reconciled = {
+            ...data.settings,
+            noShortsEnabled: nativeState.enabled,
+            shortsAllowanceLimit: nativeState.allowanceLimit,
+            shortsWatchedCount: nativeState.watchedCount,
+          };
+          setSettings(reconciled);
+          await saveSettingsToStore(reconciled);
+        }
 
         // Daily silent local auto-backup
         const todayStr = getEffectiveTodayString(data.settings.dayCutoffHour);
@@ -533,6 +554,12 @@ export function HabitsProvider({ children }: { children: React.ReactNode }) {
       });
       setSettings(nextSettings);
       await saveSettingsToStore(nextSettings);
+
+      if (updatedSettings.shortsAllowanceLimit !== undefined && nextSettings.shortsAllowanceLimit > 0) {
+        await setNoShortsAllowance(nextSettings.shortsAllowanceLimit);
+      } else if (updatedSettings.noShortsEnabled !== undefined) {
+        await syncNoShortsEnabled(nextSettings.noShortsEnabled);
+      }
 
       if (updatedSettings.notifications) {
         if (!nextSettings.notifications.reminders) {

@@ -11,6 +11,7 @@ export default function AppTabs() {
 
   return (
     <Tabs
+      backBehavior="history"
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: colors.text,

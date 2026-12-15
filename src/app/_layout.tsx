@@ -1,4 +1,5 @@
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
+import { isRunningInExpoGo } from 'expo';
 import React, { useEffect } from 'react';
 import { Platform } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -20,7 +21,7 @@ function NotificationHandler() {
   const { toggleHabitComplete, skipHabitDay, effectiveTodayStr, habits } = useHabits();
 
   useEffect(() => {
-    if (Platform.OS === 'web') return;
+    if (Platform.OS === 'web' || (Platform.OS === 'android' && isRunningInExpoGo())) return;
 
     let subscription: any = null;
 

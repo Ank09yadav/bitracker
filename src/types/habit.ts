@@ -79,6 +79,9 @@ export interface UserSettings {
   hapticsEnabled: boolean;
   soundEnabled: boolean;
   biometricLockEnabled: boolean;
+  noShortsEnabled: boolean;
+  shortsAllowanceLimit: number; // 0 = strict block; >0 = allowed shorts before auto re-arm
+  shortsWatchedCount: number;
   lastAutoBackupDate: string | null;
   notifications: {
     reminders: boolean;

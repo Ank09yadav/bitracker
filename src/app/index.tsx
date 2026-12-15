@@ -14,6 +14,7 @@ import { useRouter } from 'expo-router';
 
 import { AvatarBadge } from '@/components/avatar-badge';
 import { FocusTimerModal } from '@/components/focus-timer-modal';
+import { StarterPackModal } from '@/components/starter-pack-modal';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { STARTER_PACKS, type StarterPack } from '@/constants/presets';
@@ -51,6 +52,7 @@ export default function TodayScreen() {
   const [selectedDateStr, setSelectedDateStr] = useState<string>(effectiveTodayStr);
   const [slotFilter, setSlotFilter] = useState<'all' | 'remaining' | TimeOfDay>('all');
   const [timerHabit, setTimerHabit] = useState<Habit | null>(null);
+  const [previewPack, setPreviewPack] = useState<StarterPack | null>(null);
 
   // Sync selected date if dayCutoff changes and selectedDateStr was old today
   const activeDateStr = selectedDateStr || effectiveTodayStr;
@@ -257,7 +259,9 @@ export default function TodayScreen() {
         <View style={styles.header}>
           <View>
             <ThemedText themeColor="textSecondary" style={styles.greeting}>
-              {getGreeting()}, {settings.profile.name}
+              {settings.profile.name.trim()
+                ? `${getGreeting()}, ${settings.profile.name.trim()}`
+                : getGreeting()}
             </ThemedText>
             <ThemedText type="subtitle" style={styles.todayTitle}>
               {isTodaySelected ? 'Today' : activeDate.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
@@ -426,32 +430,37 @@ export default function TodayScreen() {
               </ThemedText>
 
               {STARTER_PACKS.map((pack) => (
-                <ThemedView
+                <TouchableOpacity
                   key={pack.id}
-                  type="backgroundElement"
-                  style={styles.packCard}
+                  activeOpacity={0.9}
+                  onPress={() => setPreviewPack(pack)}
                 >
-                  <View style={styles.packTopRow}>
-                    <View style={[styles.packIconBox, { backgroundColor: pack.accentColor + '20' }]}>
-                      <ThemedText style={{ fontSize: 22 }}>{pack.icon}</ThemedText>
+                  <ThemedView type="backgroundElement" style={styles.packCard}>
+                    <View style={styles.packTopRow}>
+                      <View style={[styles.packIconBox, { backgroundColor: pack.accentColor + '20' }]}>
+                        <ThemedText style={{ fontSize: 22 }}>{pack.icon}</ThemedText>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <ThemedText style={styles.packTitle}>{pack.title}</ThemedText>
+                        <ThemedText themeColor="textSecondary" style={styles.packAudience}>
+                          {pack.audience} • {pack.habits.length} habits • Tap to preview
+                        </ThemedText>
+                      </View>
+                      <TouchableOpacity
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          handleInstallPack(pack);
+                        }}
+                        style={[styles.packAddBtn, { backgroundColor: pack.accentColor }]}
+                      >
+                        <ThemedText style={styles.packAddText}>Add Pack</ThemedText>
+                      </TouchableOpacity>
                     </View>
-                    <View style={{ flex: 1 }}>
-                      <ThemedText style={styles.packTitle}>{pack.title}</ThemedText>
-                      <ThemedText themeColor="textSecondary" style={styles.packAudience}>
-                        {pack.audience} • {pack.habits.length} habits
-                      </ThemedText>
-                    </View>
-                    <TouchableOpacity
-                      onPress={() => handleInstallPack(pack)}
-                      style={[styles.packAddBtn, { backgroundColor: pack.accentColor }]}
-                    >
-                      <ThemedText style={styles.packAddText}>Add Pack</ThemedText>
-                    </TouchableOpacity>
-                  </View>
-                  <ThemedText themeColor="textSecondary" style={styles.packDesc}>
-                    {pack.description}
-                  </ThemedText>
-                </ThemedView>
+                    <ThemedText themeColor="textSecondary" style={styles.packDesc}>
+                      {pack.description}
+                    </ThemedText>
+                  </ThemedView>
+                </TouchableOpacity>
               ))}
 
               <TouchableOpacity
@@ -510,6 +519,14 @@ export default function TodayScreen() {
             durationSeconds,
           });
         }}
+      />
+
+      <StarterPackModal
+        visible={previewPack !== null}
+        selectedPack={previewPack}
+        onSelectPack={(pack) => setPreviewPack(pack)}
+        onClose={() => setPreviewPack(null)}
+        onInstallPack={handleInstallPack}
       />
     </ThemedView>
   );

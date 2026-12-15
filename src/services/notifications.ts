@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { isRunningInExpoGo } from 'expo';
 
 import type { FrequencyConfig } from '@/types/habit';
 
@@ -10,7 +11,9 @@ export const ACTION_SNOOZE_1H = 'SNOOZE_1H';
 const DAILY_SUMMARY_CHANNEL = 'habit-reminders';
 
 let Notifications: any = null;
-if (Platform.OS !== 'web') {
+// Android remote push auto-registration inside expo-notifications throws in Expo Go (SDK 53+).
+const isAndroidExpoGo = Platform.OS === 'android' && isRunningInExpoGo();
+if (Platform.OS !== 'web' && !isAndroidExpoGo) {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     Notifications = require('expo-notifications');

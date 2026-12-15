@@ -58,6 +58,14 @@ export default function HabitDetailScreen() {
 
   const habit = habits.find((h) => h.id === id);
 
+  const handleGoBack = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/');
+    }
+  };
+
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [timerVisible, setTimerVisible] = useState(false);
 
@@ -88,7 +96,7 @@ export default function HabitDetailScreen() {
         <ThemedText themeColor="textSecondary" style={styles.errorSubtitle}>
           This habit may have been deleted.
         </ThemedText>
-        <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
+        <TouchableOpacity style={styles.backButton} onPress={handleGoBack}>
           <ThemedText style={styles.backButtonText}>Go Back</ThemedText>
         </TouchableOpacity>
       </ThemedView>
@@ -113,7 +121,7 @@ export default function HabitDetailScreen() {
   const handleDelete = () => {
     const performDelete = async () => {
       await deleteHabit(habit.id);
-      router.back();
+      handleGoBack();
     };
 
     if (Platform.OS === 'web') {
@@ -189,7 +197,7 @@ export default function HabitDetailScreen() {
       <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
         {/* Header */}
         <View style={styles.header}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.iconButton}>
+          <TouchableOpacity onPress={handleGoBack} style={styles.iconButton}>
             <Ionicons name="chevron-back" color={theme.text} size={22} />
           </TouchableOpacity>
           <ThemedText style={styles.headerTitle} numberOfLines={1}>

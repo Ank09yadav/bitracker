@@ -14,8 +14,10 @@ import { Ionicons } from '@expo/vector-icons';
 
 import { HabitFormModal } from '@/components/habit-form-modal';
 import { HeatmapGrid, buildDateCellsForRange } from '@/components/heatmap-grid';
+import { StarterPackModal } from '@/components/starter-pack-modal';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import type { StarterPack } from '@/constants/presets';
 import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useHabits, type Habit } from '@/context/habits-context';
 import { useActiveColorScheme, useTheme } from '@/hooks/use-theme';
@@ -30,6 +32,7 @@ export default function HabitsScreen() {
     archivedHabits,
     effectiveTodayStr,
     addHabit,
+    addHabitsBatch,
     updateHabit,
     deleteHabit,
     archiveHabit,
@@ -44,6 +47,8 @@ export default function HabitsScreen() {
   const [viewMode, setViewMode] = useState<'cards' | 'grid'>('cards');
   const [formVisible, setFormVisible] = useState(false);
   const [editingHabit, setEditingHabit] = useState<Habit | null>(null);
+  const [packsVisible, setPacksVisible] = useState(false);
+  const [selectedPack, setSelectedPack] = useState<StarterPack | null>(null);
 
   const sourceList = activeFilter === 'archived' ? archivedHabits : activeHabits;
 
@@ -117,19 +122,32 @@ export default function HabitsScreen() {
             </ThemedText>
           </View>
 
-          <TouchableOpacity
-            onPress={() => setViewMode((m) => (m === 'cards' ? 'grid' : 'cards'))}
-            style={[styles.viewToggleBtn, { backgroundColor: theme.backgroundElement }]}
-          >
-            <Ionicons
-              name={viewMode === 'cards' ? 'grid-outline' : 'list-outline'}
-              size={18}
-              color={theme.text}
-            />
-            <ThemedText style={styles.viewToggleText}>
-              {viewMode === 'cards' ? 'Grid' : 'List'}
-            </ThemedText>
-          </TouchableOpacity>
+          <View style={styles.headerActionsRow}>
+            <TouchableOpacity
+              onPress={() => {
+                setSelectedPack(null);
+                setPacksVisible(true);
+              }}
+              style={[styles.viewToggleBtn, { backgroundColor: theme.backgroundElement }]}
+            >
+              <Ionicons name="albums-outline" size={17} color={theme.text} />
+              <ThemedText style={styles.viewToggleText}>Packs</ThemedText>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => setViewMode((m) => (m === 'cards' ? 'grid' : 'cards'))}
+              style={[styles.viewToggleBtn, { backgroundColor: theme.backgroundElement }]}
+            >
+              <Ionicons
+                name={viewMode === 'cards' ? 'grid-outline' : 'list-outline'}
+                size={18}
+                color={theme.text}
+              />
+              <ThemedText style={styles.viewToggleText}>
+                {viewMode === 'cards' ? 'Grid' : 'List'}
+              </ThemedText>
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Search Bar */}
@@ -439,6 +457,19 @@ export default function HabitsScreen() {
           }
         }}
       />
+
+      <StarterPackModal
+        visible={packsVisible}
+        selectedPack={selectedPack}
+        onSelectPack={setSelectedPack}
+        onClose={() => {
+          setPacksVisible(false);
+          setSelectedPack(null);
+        }}
+        onInstallPack={async (pack) => {
+          await addHabitsBatch(pack.habits);
+        }}
+      />
     </ThemedView>
   );
 }
@@ -455,6 +486,7 @@ const styles = StyleSheet.create({
   },
   title: { fontWeight: '800' },
   subtitle: { fontSize: 13, marginTop: 2, fontWeight: '500' },
+  headerActionsRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.one + 2 },
   viewToggleBtn: {
     flexDirection: 'row',
     alignItems: 'center',
