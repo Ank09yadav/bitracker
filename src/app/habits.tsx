@@ -4,23 +4,37 @@ import {
   Platform,
   ScrollView,
   StyleSheet,
-  TextInput,
+  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
+import { FocusTimerModal } from '@/components/focus-timer-modal';
+import { HabitCard } from '@/components/habit-card';
 import { HabitFormModal } from '@/components/habit-form-modal';
 import { HeatmapGrid, buildDateCellsForRange } from '@/components/heatmap-grid';
+import { QuickActionSheet } from '@/components/quick-action-sheet';
+import { RewardVaultModal } from '@/components/reward-vault-modal';
 import { StarterPackModal } from '@/components/starter-pack-modal';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { AppCard } from '@/components/ui/app-card';
+import { AppHeader } from '@/components/ui/app-header';
+import { AppInput } from '@/components/ui/app-input';
+import { EmptyState } from '@/components/ui/empty-state';
+import { StatusPill } from '@/components/ui/status-pill';
+import { useToast } from '@/components/ui/toast-banner';
 import type { StarterPack } from '@/constants/presets';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
-import { useHabits, type Habit } from '@/context/habits-context';
-import { useActiveColorScheme, useTheme } from '@/hooks/use-theme';
+import {
+  BottomTabInset,
+  MaxContentWidth,
+  Radius,
+  Spacing,
+  Typography,
+} from '@/constants/theme';
+import { useHabits, type Habit, type NewHabitInput } from '@/context/habits-context';
+import { useTheme } from '@/hooks/use-theme';
 import { formatFrequencyLabel } from '@/utils/date';
 import { isRecordCompleted, isRecordSkipped } from '@/utils/scoring';
 
@@ -30,6 +44,8 @@ export default function HabitsScreen() {
   const {
     activeHabits,
     archivedHabits,
+    readyRewards,
+    claimedRewards,
     effectiveTodayStr,
     addHabit,
     addHabitsBatch,
@@ -37,18 +53,29 @@ export default function HabitsScreen() {
     deleteHabit,
     archiveHabit,
     reorderHabits,
+    toggleHabitComplete,
+    updateHabitProgress,
+    skipHabitDay,
+    updateDayNote,
+    claimReward,
   } = useHabits();
   const theme = useTheme();
-  const scheme = useActiveColorScheme();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { showToast } = useToast();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
   const [viewMode, setViewMode] = useState<'cards' | 'grid'>('cards');
+  const [reorderMode, setReorderMode] = useState(false);
+
   const [formVisible, setFormVisible] = useState(false);
   const [editingHabit, setEditingHabit] = useState<Habit | null>(null);
   const [packsVisible, setPacksVisible] = useState(false);
   const [selectedPack, setSelectedPack] = useState<StarterPack | null>(null);
+  const [vaultVisible, setVaultVisible] = useState(false);
+  const [quickActionHabit, setQuickActionHabit] = useState<Habit | null>(null);
+  const [timerHabit, setTimerHabit] = useState<Habit | null>(null);
 
   const sourceList = activeFilter === 'archived' ? archivedHabits : activeHabits;
 
@@ -71,6 +98,7 @@ export default function HabitsScreen() {
   const handleDelete = (habit: Habit) => {
     const performDelete = async () => {
       await deleteHabit(habit.id);
+      showToast({ message: `Deleted "${habit.name}"`, tone: 'info' });
     };
 
     if (Platform.OS === 'web') {
@@ -98,88 +126,132 @@ export default function HabitsScreen() {
     await reorderHabits(ids);
   };
 
-  const openCreate = () => {
-    setEditingHabit(null);
-    setFormVisible(true);
+  const handleSaveForm = async (data: NewHabitInput) => {
+    if (editingHabit) {
+      await updateHabit(editingHabit.id, data);
+      showToast({ message: `Updated "${data.name}"`, tone: 'success' });
+    } else {
+      await addHabit(data);
+      showToast({ message: `Created "${data.name}"`, tone: 'success' });
+    }
   };
 
-  const openEdit = (habit: Habit) => {
-    setEditingHabit(habit);
-    setFormVisible(true);
-  };
+  const fabBottom = Math.max(insets.bottom, 12) + (Platform.OS === 'web' ? 76 : 16);
 
   return (
-    <ThemedView style={styles.container}>
+    <View style={[styles.container, { backgroundColor: theme.canvas }]}>
       <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
-        {/* Header */}
-        <View style={styles.header}>
-          <View style={{ flex: 1 }}>
-            <ThemedText type="subtitle" style={styles.title}>
-              Habits
-            </ThemedText>
-            <ThemedText themeColor="textSecondary" style={styles.subtitle}>
-              {activeHabits.length} active • {archivedHabits.length} archived
-            </ThemedText>
-          </View>
+        <AppHeader
+          title="Habits"
+          subtitle={`${activeHabits.length} active · ${archivedHabits.length} archived`}
+          rightSlot={
+            <View style={styles.headerActions}>
+              <TouchableOpacity
+                onPress={() => setVaultVisible(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Open Treat Vault"
+                style={[
+                  styles.iconPillBtn,
+                  {
+                    backgroundColor: readyRewards.length > 0 ? theme.rewardSoft : theme.surface,
+                    borderColor: readyRewards.length > 0 ? theme.reward + '55' : theme.border,
+                  },
+                ]}
+              >
+                <Ionicons name="gift-outline" size={16} color={theme.reward} />
+                <Text
+                  style={[
+                    Typography.micro,
+                    Typography.tabular,
+                    { color: readyRewards.length > 0 ? theme.reward : theme.textPrimary },
+                  ]}
+                >
+                  {readyRewards.length > 0 ? `${readyRewards.length}` : 'Vault'}
+                </Text>
+              </TouchableOpacity>
 
-          <View style={styles.headerActionsRow}>
-            <TouchableOpacity
-              onPress={() => {
-                setSelectedPack(null);
-                setPacksVisible(true);
-              }}
-              style={[styles.viewToggleBtn, { backgroundColor: theme.backgroundElement }]}
-            >
-              <Ionicons name="albums-outline" size={17} color={theme.text} />
-              <ThemedText style={styles.viewToggleText}>Packs</ThemedText>
-            </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  setSelectedPack(null);
+                  setPacksVisible(true);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Browse Starter Packs"
+                style={[
+                  styles.iconPillBtn,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+              >
+                <Ionicons name="albums-outline" size={16} color={theme.textPrimary} />
+                <Text style={[Typography.micro, { color: theme.textPrimary }]}>Packs</Text>
+              </TouchableOpacity>
 
+              <TouchableOpacity
+                onPress={() => setViewMode((m) => (m === 'cards' ? 'grid' : 'cards'))}
+                accessibilityRole="button"
+                accessibilityLabel={`Switch to ${viewMode === 'cards' ? 'Grid' : 'List'} view`}
+                style={[
+                  styles.iconPillBtn,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+              >
+                <Ionicons
+                  name={viewMode === 'cards' ? 'grid-outline' : 'list-outline'}
+                  size={16}
+                  color={theme.textPrimary}
+                />
+                <Text style={[Typography.micro, { color: theme.textPrimary }]}>
+                  {viewMode === 'cards' ? 'Grid' : 'List'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          }
+        />
+
+        {/* Search & Reorder Row */}
+        <View style={styles.searchRow}>
+          <AppInput
+            placeholder="Search habits..."
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            leftIcon={<Ionicons name="search" size={18} color={theme.textSecondary} />}
+            rightSlot={
+              searchQuery.length > 0 ? (
+                <TouchableOpacity onPress={() => setSearchQuery('')}>
+                  <Ionicons name="close-circle" size={18} color={theme.textSecondary} />
+                </TouchableOpacity>
+              ) : undefined
+            }
+            containerStyle={{ flex: 1 }}
+          />
+          {activeFilter === 'all' && activeHabits.length > 1 && viewMode === 'cards' && (
             <TouchableOpacity
-              onPress={() => setViewMode((m) => (m === 'cards' ? 'grid' : 'cards'))}
-              style={[styles.viewToggleBtn, { backgroundColor: theme.backgroundElement }]}
+              onPress={() => setReorderMode((r) => !r)}
+              accessibilityRole="button"
+              accessibilityLabel="Toggle Reorder Mode"
+              style={[
+                styles.reorderBtn,
+                {
+                  backgroundColor: reorderMode ? theme.textPrimary : theme.surface,
+                  borderColor: reorderMode ? theme.textPrimary : theme.border,
+                },
+              ]}
             >
               <Ionicons
-                name={viewMode === 'cards' ? 'grid-outline' : 'list-outline'}
+                name="swap-vertical"
                 size={18}
-                color={theme.text}
+                color={reorderMode ? theme.canvas : theme.textPrimary}
               />
-              <ThemedText style={styles.viewToggleText}>
-                {viewMode === 'cards' ? 'Grid' : 'List'}
-              </ThemedText>
             </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* Search Bar */}
-        <View style={styles.searchContainer}>
-          <ThemedView type="backgroundElement" style={styles.searchBar}>
-            <Ionicons
-              name="search"
-              size={18}
-              color={theme.textSecondary}
-              style={{ marginRight: Spacing.two }}
-            />
-            <TextInput
-              style={[styles.searchInput, { color: theme.text }]}
-              placeholder="Search habits..."
-              placeholderTextColor={theme.textSecondary}
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-            />
-            {searchQuery.length > 0 && (
-              <TouchableOpacity onPress={() => setSearchQuery('')}>
-                <Ionicons name="close-circle" size={18} color={theme.textSecondary} />
-              </TouchableOpacity>
-            )}
-          </ThemedView>
+          )}
         </View>
 
         {/* Filter Chips */}
-        <View style={styles.filterChipsScroll}>
+        <View>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterScrollContent}
+            contentContainerStyle={styles.filterScroll}
           >
             {(
               [
@@ -190,26 +262,30 @@ export default function HabitsScreen() {
                 { id: 'archived', label: `Archived (${archivedHabits.length})` },
               ] as const
             ).map((filter) => {
-              const isActive = activeFilter === filter.id;
+              const active = activeFilter === filter.id;
               return (
                 <TouchableOpacity
                   key={filter.id}
-                  onPress={() => setActiveFilter(filter.id)}
+                  onPress={() => {
+                    setActiveFilter(filter.id);
+                    if (filter.id !== 'all') setReorderMode(false);
+                  }}
                   style={[
                     styles.filterChip,
-                    isActive
-                      ? { backgroundColor: theme.text }
-                      : { backgroundColor: theme.backgroundElement },
+                    {
+                      backgroundColor: active ? theme.textPrimary : theme.surface,
+                      borderColor: active ? theme.textPrimary : theme.border,
+                    },
                   ]}
                 >
-                  <ThemedText
+                  <Text
                     style={[
-                      styles.filterChipText,
-                      { color: isActive ? theme.background : theme.textSecondary },
+                      Typography.meta,
+                      { color: active ? theme.canvas : theme.textSecondary },
                     ]}
                   >
                     {filter.label}
-                  </ThemedText>
+                  </Text>
                 </TouchableOpacity>
               );
             })}
@@ -218,229 +294,314 @@ export default function HabitsScreen() {
 
         <ScrollView
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: BottomTabInset + 84 },
+          ]}
         >
-          <View style={styles.listContainer}>
-            {filteredHabits.map((habit) => {
-              const todayRecord = habit.history[effectiveTodayStr] || {
-                progress: 0,
-                completed: false,
-              };
-              const progressPct =
-                habit.progressTarget > 0
-                  ? Math.min(100, Math.round((todayRecord.progress / habit.progressTarget) * 100))
-                  : isRecordCompleted(habit, todayRecord)
-                    ? 100
-                    : 0;
-              const activeIndex = activeHabits.findIndex((h) => h.id === habit.id);
+          {filteredHabits.length === 0 ? (
+            <EmptyState
+              icon={
+                <Ionicons
+                  name={activeFilter === 'archived' ? 'archive-outline' : 'layers-outline'}
+                  size={28}
+                  color={theme.primary}
+                />
+              }
+              title={
+                activeFilter === 'archived'
+                  ? 'No archived habits'
+                  : activeHabits.length === 0
+                    ? 'No habits yet'
+                    : 'No matching habits'
+              }
+              description={
+                activeFilter === 'archived'
+                  ? 'Archived habits keep all their historical stats and can be restored anytime.'
+                  : activeHabits.length === 0
+                    ? 'Create your first offline habit or start fast with a curated Starter Pack.'
+                    : 'Try clearing your search query or switching filter.'
+              }
+              primaryActionLabel={
+                activeHabits.length === 0 && activeFilter !== 'archived'
+                  ? 'Create First Habit'
+                  : undefined
+              }
+              onPrimaryAction={() => {
+                setEditingHabit(null);
+                setFormVisible(true);
+              }}
+              secondaryActionLabel={
+                activeHabits.length === 0 && activeFilter !== 'archived'
+                  ? 'Browse Starter Packs'
+                  : undefined
+              }
+              onSecondaryAction={() => {
+                setSelectedPack(null);
+                setPacksVisible(true);
+              }}
+            />
+          ) : viewMode === 'grid' ? (
+            <View style={styles.listGap}>
+              {filteredHabits.map((habit) => {
+                const gridCells = buildDateCellsForRange(effectiveTodayStr, 84, (dateStr) => {
+                  const rec = habit.history[dateStr];
+                  if (isRecordSkipped(rec)) return -1;
+                  if (isRecordCompleted(habit, rec)) return 1;
+                  if (rec && habit.progressTarget > 0 && habit.habitType !== 'quit') {
+                    return Math.min(0.7, rec.progress / habit.progressTarget);
+                  }
+                  return 0;
+                });
 
-              const gridCells =
-                viewMode === 'grid'
-                  ? buildDateCellsForRange(effectiveTodayStr, 84, (dateStr) => {
-                      const rec = habit.history[dateStr];
-                      if (isRecordSkipped(rec)) return -1;
-                      if (isRecordCompleted(habit, rec)) return 1;
-                      if (rec && habit.progressTarget > 0 && habit.habitType !== 'quit') {
-                        return Math.min(0.7, rec.progress / habit.progressTarget);
-                      }
-                      return 0;
-                    })
-                  : [];
-
-              return (
-                <TouchableOpacity
-                  key={habit.id}
-                  activeOpacity={0.9}
-                  onPress={() => router.navigate(`/habit/${habit.id}` as any)}
-                  style={[
-                    styles.habitCard,
-                    { backgroundColor: scheme === 'dark' ? '#1c1d20' : '#f8f9fa' },
-                  ]}
-                >
-                  <View style={styles.cardHeaderRow}>
-                    <View style={[styles.iconWrapper, { backgroundColor: habit.color + '18' }]}>
-                      <ThemedText style={styles.emojiText}>{habit.icon}</ThemedText>
-                    </View>
-                    <View style={styles.habitMeta}>
-                      <ThemedText style={styles.habitName} numberOfLines={1}>
-                        {habit.name}
-                      </ThemedText>
-                      <View style={styles.freqRow}>
-                        <Ionicons name="calendar-outline" color={theme.textSecondary} size={11} />
-                        <ThemedText themeColor="textSecondary" style={styles.freqText}>
-                          {formatFrequencyLabel(habit.frequency)}
-                        </ThemedText>
-                        {habit.reminderEnabled && (
-                          <>
-                            <ThemedText themeColor="textSecondary" style={styles.bullet}>
-                              •
-                            </ThemedText>
-                            <Ionicons name="time-outline" color={theme.textSecondary} size={11} />
-                            <ThemedText themeColor="textSecondary" style={styles.freqText}>
-                              {habit.reminderTime}
-                            </ThemedText>
-                          </>
-                        )}
-                      </View>
-                    </View>
-                    <View style={[styles.strengthPill, { backgroundColor: habit.color + '18' }]}>
-                      <ThemedText style={[styles.strengthPillText, { color: habit.color }]}>
-                        {habit.habitStrength}%
-                      </ThemedText>
-                    </View>
-                  </View>
-
-                  {viewMode === 'grid' ? (
-                    <View style={styles.gridBox}>
-                      <HeatmapGrid
-                        cells={gridCells}
-                        accentColor={habit.color}
-                        cellSize={11}
-                        gap={3}
-                      />
-                    </View>
-                  ) : (
-                    <View style={styles.cardProgressSection}>
-                      <View style={styles.progressLabelRow}>
-                        <ThemedText type="small" themeColor="textSecondary">
-                          {habit.habitType === 'quit' ? "Today's Limit" : "Today's Goal"}
-                        </ThemedText>
-                        <ThemedText type="smallBold" style={{ color: habit.color }}>
-                          {habit.habitType === 'boolean'
-                            ? isRecordCompleted(habit, todayRecord)
-                              ? 'Done'
-                              : 'Pending'
-                            : `${todayRecord.progress}/${habit.progressTarget} ${habit.progressUnit}`}
-                        </ThemedText>
-                      </View>
-                      <View style={styles.progressBarBg}>
-                        <View
-                          style={[
-                            styles.progressBarFill,
-                            { backgroundColor: habit.color, width: `${progressPct}%` },
-                          ]}
-                        />
-                      </View>
-                    </View>
-                  )}
-
-                  <View style={styles.cardFooter}>
-                    <View style={styles.streakIndicator}>
-                      <Ionicons name="flame" color="#f97316" size={14} />
-                      <ThemedText style={styles.streakLabel}>
-                        {habit.streakCount} {habit.streakUnit}
-                      </ThemedText>
-                    </View>
-
-                    <View style={styles.buttonsGroup}>
-                      {!habit.isArchived && activeFilter === 'all' && activeIndex >= 0 && (
-                        <>
-                          <TouchableOpacity
-                            onPress={(e) => {
-                              e.stopPropagation();
-                              handleMove(activeIndex, -1);
-                            }}
-                            disabled={activeIndex === 0}
-                            style={[styles.actionButton, activeIndex === 0 && { opacity: 0.35 }]}
-                          >
-                            <Ionicons name="arrow-up" color={theme.text} size={13} />
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            onPress={(e) => {
-                              e.stopPropagation();
-                              handleMove(activeIndex, 1);
-                            }}
-                            disabled={activeIndex === activeHabits.length - 1}
-                            style={[
-                              styles.actionButton,
-                              activeIndex === activeHabits.length - 1 && { opacity: 0.35 },
-                            ]}
-                          >
-                            <Ionicons name="arrow-down" color={theme.text} size={13} />
-                          </TouchableOpacity>
-                        </>
-                      )}
-
-                      <TouchableOpacity
-                        onPress={(e) => {
-                          e.stopPropagation();
-                          archiveHabit(habit.id, !habit.isArchived);
-                        }}
-                        style={styles.actionButton}
-                      >
-                        <Ionicons
-                          name={habit.isArchived ? 'refresh-outline' : 'archive-outline'}
-                          color={theme.text}
-                          size={13}
-                        />
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        onPress={(e) => {
-                          e.stopPropagation();
-                          openEdit(habit);
-                        }}
-                        style={styles.actionButton}
-                      >
-                        <Ionicons name="pencil" color={theme.text} size={13} />
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        onPress={(e) => {
-                          e.stopPropagation();
-                          handleDelete(habit);
-                        }}
-                        style={[styles.actionButton, styles.deleteButton]}
-                      >
-                        <Ionicons name="trash" color="#ef4444" size={13} />
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                </TouchableOpacity>
-              );
-            })}
-
-            {filteredHabits.length === 0 && (
-              <View style={styles.emptyContainer}>
-                <Ionicons name="clipboard-outline" color={theme.textSecondary} size={44} />
-                <ThemedText style={styles.emptyTitle}>
-                  {activeFilter === 'archived'
-                    ? 'No archived habits'
-                    : activeHabits.length === 0
-                      ? 'No habits yet'
-                      : 'No matches found'}
-                </ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.emptySubtitle}>
-                  {activeFilter === 'archived'
-                    ? 'Archived habits stay here with their full history intact.'
-                    : activeHabits.length === 0
-                      ? 'Create your first offline habit or grab a starter pack on Today.'
-                      : 'Try adjusting your search or filter.'}
-                </ThemedText>
-                {activeHabits.length === 0 && activeFilter !== 'archived' && (
-                  <TouchableOpacity
-                    style={[styles.emptyCTA, { backgroundColor: theme.text }]}
-                    onPress={openCreate}
+                return (
+                  <AppCard
+                    key={habit.id}
+                    onPress={() => router.navigate(`/habit/${habit.id}` as any)}
+                    style={styles.gridCard}
                   >
-                    <ThemedText style={[styles.emptyCTAText, { color: theme.background }]}>
-                      Create First Habit
-                    </ThemedText>
-                  </TouchableOpacity>
-                )}
-              </View>
-            )}
-          </View>
+                    <View style={styles.gridHeader}>
+                      <View style={[styles.gridIcon, { backgroundColor: habit.color + '1A' }]}>
+                        <Text style={{ fontSize: 18 }}>{habit.icon}</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[Typography.cardTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+                          {habit.name}
+                        </Text>
+                        <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                          {formatFrequencyLabel(habit.frequency)} · 🔥 {habit.streakCount}
+                          {habit.streakUnit === 'weeks' ? 'w' : 'd'}
+                        </Text>
+                      </View>
+                      <StatusPill label={`${habit.habitStrength}%`} tone="primary" />
+                    </View>
+
+                    <HeatmapGrid
+                      cells={gridCells}
+                      accentColor={habit.color}
+                      cellSize={11}
+                      gap={3}
+                      showLegend
+                      rangeLabel="Last 84 days"
+                    />
+                  </AppCard>
+                );
+              })}
+            </View>
+          ) : reorderMode && activeFilter === 'all' ? (
+            <View style={styles.listGap}>
+              <StatusPill
+                label="Reorder Mode — tap arrows to change priority"
+                tone="focus"
+                style={{ alignSelf: 'flex-start', marginBottom: 4 }}
+              />
+              {filteredHabits.map((habit) => {
+                const activeIndex = activeHabits.findIndex((h) => h.id === habit.id);
+                return (
+                  <AppCard key={habit.id} padding={Spacing.md}>
+                    <View style={styles.reorderCardRow}>
+                      <Text style={{ fontSize: 22 }}>{habit.icon}</Text>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[Typography.cardTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+                          {habit.name}
+                        </Text>
+                        <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                          {formatFrequencyLabel(habit.frequency)}
+                        </Text>
+                      </View>
+                      <View style={styles.reorderBtns}>
+                        <TouchableOpacity
+                          onPress={() => handleMove(activeIndex, -1)}
+                          disabled={activeIndex === 0}
+                          style={[
+                            styles.arrowBtn,
+                            { backgroundColor: theme.subtle },
+                            activeIndex === 0 && { opacity: 0.35 },
+                          ]}
+                        >
+                          <Ionicons name="arrow-up" size={16} color={theme.textPrimary} />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => handleMove(activeIndex, 1)}
+                          disabled={activeIndex === activeHabits.length - 1}
+                          style={[
+                            styles.arrowBtn,
+                            { backgroundColor: theme.subtle },
+                            activeIndex === activeHabits.length - 1 && { opacity: 0.35 },
+                          ]}
+                        >
+                          <Ionicons name="arrow-down" size={16} color={theme.textPrimary} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  </AppCard>
+                );
+              })}
+            </View>
+          ) : (
+            <View>
+              {filteredHabits.map((habit) => {
+                const readyClaim = readyRewards.find(
+                  (c) => c.habitId === habit.id && (c.trigger !== 'daily' || c.earnedDate === effectiveTodayStr)
+                );
+                const claimedToday = claimedRewards.some(
+                  (c) => c.habitId === habit.id && c.trigger === 'daily' && c.earnedDate === effectiveTodayStr
+                );
+
+                if (habit.isArchived) {
+                  return (
+                    <AppCard
+                      key={habit.id}
+                      onPress={() => router.navigate(`/habit/${habit.id}` as any)}
+                      style={{ marginBottom: Spacing.md }}
+                    >
+                      <View style={styles.archivedRow}>
+                        <Text style={{ fontSize: 22 }}>{habit.icon}</Text>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[Typography.cardTitle, { color: theme.textPrimary }]}>
+                            {habit.name}
+                          </Text>
+                          <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                            {formatFrequencyLabel(habit.frequency)} · Best {habit.longestStreak}{' '}
+                            {habit.streakUnit}
+                          </Text>
+                        </View>
+                        <TouchableOpacity
+                          onPress={() => {
+                            archiveHabit(habit.id, false);
+                            showToast({ message: `Restored "${habit.name}"`, tone: 'success' });
+                          }}
+                          style={[styles.archiveAction, { backgroundColor: theme.primarySoft }]}
+                        >
+                          <Ionicons name="refresh-outline" size={16} color={theme.primary} />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => handleDelete(habit)}
+                          style={[styles.archiveAction, { backgroundColor: theme.dangerSoft }]}
+                        >
+                          <Ionicons name="trash-outline" size={16} color={theme.danger} />
+                        </TouchableOpacity>
+                      </View>
+                    </AppCard>
+                  );
+                }
+
+                return (
+                  <HabitCard
+                    key={habit.id}
+                    habit={habit}
+                    dateStr={effectiveTodayStr}
+                    readyClaim={readyClaim}
+                    isClaimedToday={claimedToday}
+                    onPress={() => router.navigate(`/habit/${habit.id}` as any)}
+                    onOpenQuickActions={() => setQuickActionHabit(habit)}
+                    onToggleComplete={() => toggleHabitComplete(habit.id, effectiveTodayStr)}
+                    onIncrementProgress={(next) =>
+                      updateHabitProgress(habit.id, effectiveTodayStr, next)
+                    }
+                    onStartTimer={() => setTimerHabit(habit)}
+                    onClaimReward={async (claimId) => {
+                      await claimReward(claimId);
+                      showToast({ message: 'Reward claimed!', tone: 'success' });
+                    }}
+                  />
+                );
+              })}
+            </View>
+          )}
         </ScrollView>
 
         {/* FAB */}
         <TouchableOpacity
           activeOpacity={0.85}
-          style={[styles.fab, { backgroundColor: theme.text }]}
-          onPress={openCreate}
+          onPress={() => {
+            setEditingHabit(null);
+            setFormVisible(true);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Create habit"
+          style={[
+            styles.fab,
+            {
+              backgroundColor: theme.textPrimary,
+              bottom: fabBottom,
+            },
+          ]}
         >
-          <Ionicons name="add" size={24} color={theme.background} />
+          <Ionicons name="add" size={26} color={theme.canvas} />
         </TouchableOpacity>
       </SafeAreaView>
+
+      <QuickActionSheet
+        visible={Boolean(quickActionHabit)}
+        habit={quickActionHabit}
+        dateStr={effectiveTodayStr}
+        readyClaim={
+          quickActionHabit
+            ? readyRewards.find(
+                (c) =>
+                  c.habitId === quickActionHabit.id &&
+                  (c.trigger !== 'daily' || c.earnedDate === effectiveTodayStr)
+              )
+            : undefined
+        }
+        onClose={() => setQuickActionHabit(null)}
+        onToggleComplete={() => {
+          if (!quickActionHabit) return;
+          toggleHabitComplete(quickActionHabit.id, effectiveTodayStr);
+        }}
+        onAddProgress={(next) => {
+          if (!quickActionHabit) return;
+          updateHabitProgress(quickActionHabit.id, effectiveTodayStr, next);
+        }}
+        onStartTimer={() => {
+          if (!quickActionHabit) return;
+          setTimerHabit(quickActionHabit);
+        }}
+        onSkipDay={() => {
+          if (!quickActionHabit) return;
+          skipHabitDay(quickActionHabit.id, effectiveTodayStr);
+          showToast({ message: 'Streak frozen for today', tone: 'info' });
+        }}
+        onUndoSkip={() => {
+          if (!quickActionHabit) return;
+          updateHabitProgress(quickActionHabit.id, effectiveTodayStr, 0, {
+            completed: false,
+            status: 'partial',
+          });
+        }}
+        onSaveNote={(note) => {
+          if (!quickActionHabit) return;
+          updateDayNote(quickActionHabit.id, effectiveTodayStr, note);
+          showToast({ message: 'Note saved', tone: 'success' });
+        }}
+        onClaimReward={async (id) => {
+          await claimReward(id);
+          showToast({ message: 'Reward claimed!', tone: 'success' });
+        }}
+        onOpenDetails={() => {
+          if (!quickActionHabit) return;
+          router.navigate(`/habit/${quickActionHabit.id}` as any);
+        }}
+        onEditHabit={() => {
+          if (!quickActionHabit) return;
+          setEditingHabit(quickActionHabit);
+          setFormVisible(true);
+        }}
+      />
+
+      <FocusTimerModal
+        visible={Boolean(timerHabit)}
+        habit={timerHabit}
+        onClose={() => setTimerHabit(null)}
+        onCompleteMinutes={async (minutesLogged, durationSeconds) => {
+          if (!timerHabit) return;
+          const prev = timerHabit.history[effectiveTodayStr]?.progress || 0;
+          await updateHabitProgress(timerHabit.id, effectiveTodayStr, prev + minutesLogged, {
+            durationSeconds,
+          });
+        }}
+      />
 
       <HabitFormModal
         visible={formVisible}
@@ -449,13 +610,7 @@ export default function HabitsScreen() {
           setFormVisible(false);
           setEditingHabit(null);
         }}
-        onSave={async (data) => {
-          if (editingHabit) {
-            await updateHabit(editingHabit.id, data);
-          } else {
-            await addHabit(data);
-          }
-        }}
+        onSave={handleSaveForm}
       />
 
       <StarterPackModal
@@ -468,131 +623,127 @@ export default function HabitsScreen() {
         }}
         onInstallPack={async (pack) => {
           await addHabitsBatch(pack.habits);
+          showToast({
+            message: `Added ${pack.habits.length} habits from ${pack.title}`,
+            tone: 'success',
+          });
         }}
       />
-    </ThemedView>
+
+      <RewardVaultModal visible={vaultVisible} onClose={() => setVaultVisible(false)} />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  safeArea: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: Spacing.four,
-    paddingVertical: Spacing.three,
-  },
-  title: { fontWeight: '800' },
-  subtitle: { fontSize: 13, marginTop: 2, fontWeight: '500' },
-  headerActionsRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.one + 2 },
-  viewToggleBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.one + 2,
-    borderRadius: 12,
-  },
-  viewToggleText: { fontSize: 12, fontWeight: '700' },
-  searchContainer: { paddingHorizontal: Spacing.four, marginBottom: Spacing.two },
-  searchBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: 44,
-    borderRadius: 14,
-    paddingHorizontal: Spacing.three,
-  },
-  searchInput: { flex: 1, fontSize: 14, fontWeight: '600', padding: 0 },
-  filterChipsScroll: { marginBottom: Spacing.two },
-  filterScrollContent: { paddingHorizontal: Spacing.four, gap: Spacing.two },
-  filterChip: {
-    paddingVertical: Spacing.one + 2,
-    paddingHorizontal: Spacing.three,
-    borderRadius: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  filterChipText: { fontSize: 12, fontWeight: '700' },
-  scrollContent: {
-    paddingHorizontal: Spacing.four,
-    paddingBottom: BottomTabInset + Spacing.six,
+  safeArea: {
+    flex: 1,
+    width: '100%',
     maxWidth: MaxContentWidth,
     alignSelf: 'center',
-    width: '100%',
   },
-  listContainer: { gap: Spacing.three, marginBottom: Spacing.four },
-  habitCard: { borderRadius: 22, padding: Spacing.four, gap: Spacing.three },
-  cardHeaderRow: { flexDirection: 'row', alignItems: 'center' },
-  iconWrapper: {
-    width: 44,
-    height: 44,
-    borderRadius: 15,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  emojiText: { fontSize: 22 },
-  habitMeta: { marginLeft: Spacing.three, flex: 1 },
-  habitName: { fontSize: 16, fontWeight: '700' },
-  freqRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
-  bullet: { fontSize: 12, marginHorizontal: 2 },
-  freqText: { fontSize: 11, fontWeight: '600' },
-  strengthPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 10,
-  },
-  strengthPillText: { fontSize: 11, fontWeight: '800' },
-  gridBox: { paddingVertical: 2 },
-  cardProgressSection: { gap: Spacing.one },
-  progressLabelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  progressBarBg: {
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: 'rgba(148, 163, 184, 0.14)',
-    overflow: 'hidden',
-  },
-  progressBarFill: { height: '100%', borderRadius: 3 },
-  cardFooter: {
+  headerActions: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    gap: 6,
   },
-  streakIndicator: {
+  iconPillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(249, 115, 22, 0.08)',
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-    borderRadius: 8,
     gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: Radius.pill,
+    borderWidth: 1,
+    minHeight: 36,
   },
-  streakLabel: { fontSize: 11, fontWeight: '700', color: '#ea580c' },
-  buttonsGroup: { flexDirection: 'row', gap: Spacing.one + 2 },
-  actionButton: {
-    width: 30,
-    height: 30,
-    borderRadius: 9,
-    justifyContent: 'center',
+  searchRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(148, 163, 184, 0.1)',
+    paddingHorizontal: Spacing.lg,
+    gap: Spacing.sm,
+    marginBottom: Spacing.sm,
   },
-  deleteButton: { backgroundColor: 'rgba(239, 68, 68, 0.1)' },
+  reorderBtn: {
+    width: 52,
+    height: 52,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filterScroll: {
+    paddingHorizontal: Spacing.lg,
+    gap: Spacing.sm,
+    paddingBottom: Spacing.md,
+  },
+  filterChip: {
+    paddingHorizontal: Spacing.base,
+    paddingVertical: Spacing.sm,
+    borderRadius: Radius.pill,
+    borderWidth: 1,
+  },
+  scrollContent: {
+    paddingHorizontal: Spacing.lg,
+  },
+  listGap: {
+    gap: Spacing.md,
+  },
+  gridCard: {
+    gap: Spacing.md,
+  },
+  gridHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+  },
+  gridIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: Radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reorderCardRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+  },
+  reorderBtns: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  arrowBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  archivedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+  },
+  archiveAction: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   fab: {
     position: 'absolute',
-    bottom: BottomTabInset + Spacing.four,
-    right: Spacing.four,
+    right: Spacing.lg,
     width: 56,
     height: 56,
     borderRadius: 28,
-    justifyContent: 'center',
     alignItems: 'center',
-    elevation: 5,
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.2,
+    shadowRadius: 12,
+    elevation: 6,
   },
-  emptyContainer: { alignItems: 'center', justifyContent: 'center', paddingVertical: 60, gap: Spacing.two },
-  emptyTitle: { fontSize: 16, fontWeight: '800', marginTop: Spacing.one },
-  emptySubtitle: { textAlign: 'center', fontSize: 13, maxWidth: 260, lineHeight: 18, marginBottom: Spacing.two },
-  emptyCTA: { paddingVertical: Spacing.two, paddingHorizontal: Spacing.four, borderRadius: 12 },
-  emptyCTAText: { fontSize: 13, fontWeight: '700' },
 });

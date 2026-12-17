@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { isRunningInExpoGo } from 'expo';
 
-import type { FrequencyConfig } from '@/types/habit';
+import type { FrequencyConfig, InterventionRule, Salutation } from '@/types/habit';
 
 export const NOTIFICATION_CATEGORY_HABIT = 'bitracker-habit-reminder';
 export const ACTION_MARK_DONE = 'MARK_DONE';
@@ -308,5 +308,115 @@ export async function cancelAllNotifications(): Promise<void> {
     await Notifications.cancelAllScheduledNotificationsAsync();
   } catch (error) {
     console.error('Failed to cancel all notifications:', error);
+  }
+}
+
+export function formatPersonalAddressing(salutation?: Salutation, name?: string): string {
+  const cleanName = (name ?? '').trim();
+  const cleanSal = (salutation ?? '').trim();
+  if (cleanSal && cleanName) return `${cleanSal} ${cleanName}`;
+  if (cleanName) return cleanName;
+  if (cleanSal) return cleanSal;
+  return 'friend';
+}
+
+export async function scheduleInterventionFollowUp(options: {
+  rule: InterventionRule;
+  salutation?: Salutation;
+  name?: string;
+}): Promise<string | null> {
+  if (Platform.OS === 'web' || !Notifications) return null;
+  const delayMins = options.rule.followUpDelayMinutes ?? 0;
+  if (delayMins <= 0) return null;
+
+  try {
+    const hasPermission = await requestNotificationPermissions();
+    if (!hasPermission) return null;
+    const who = formatPersonalAddressing(options.salutation, options.name);
+    const alt = options.rule.alternatives[0]
+      ? ` Try instead: ${options.rule.alternatives[0]}.`
+      : '';
+
+    return await Notifications.scheduleNotificationAsync({
+      content: {
+        title: `Quick check-in, ${who}`,
+        body: `${options.rule.message}${alt}`,
+        data: { kind: 'intervention-followup', ruleId: options.rule.id },
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+        seconds: delayMins * 60,
+        channelId: DAILY_SUMMARY_CHANNEL,
+      } as any,
+    });
+  } catch (error) {
+    console.warn('Failed to schedule intervention follow-up:', error);
+    return null;
+  }
+}
+
+export async function syncScheduledInterventionNotifications(options: {
+  frictionGuardEnabled: boolean;
+  rules: InterventionRule[];
+  salutation?: Salutation;
+  name?: string;
+}): Promise<void> {
+  if (Platform.OS === 'web' || !Notifications) return;
+
+  try {
+    const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+    for (const item of scheduled) {
+      if (item?.content?.data?.kind === 'intervention-scheduled') {
+        await Notifications.cancelScheduledNotificationAsync(item.identifier);
+      }
+    }
+
+    if (!options.frictionGuardEnabled) return;
+    const scheduledRules = options.rules.filter(
+      (r) => r.enabled && r.trigger === 'scheduled_checkin' && r.scheduleTime
+    );
+    if (scheduledRules.length === 0) return;
+
+    const hasPermission = await requestNotificationPermissions();
+    if (!hasPermission) return;
+
+    const who = formatPersonalAddressing(options.salutation, options.name);
+    for (const rule of scheduledRules) {
+      const { hour, minute } = parseReminderTime(rule.scheduleTime || '10:30 PM');
+      const alt = rule.alternatives[0] ? ` Suggested: ${rule.alternatives[0]}.` : '';
+      const content = {
+        title: `${rule.title} — ${who}`,
+        body: `${rule.message}${alt}`,
+        data: { kind: 'intervention-scheduled', ruleId: rule.id },
+      };
+
+      const days = Array.isArray(rule.scheduleDays) ? rule.scheduleDays : [];
+      if (days.length === 0 || days.length === 7) {
+        await Notifications.scheduleNotificationAsync({
+          content,
+          trigger: {
+            type: Notifications.SchedulableTriggerInputTypes.DAILY,
+            hour,
+            minute,
+            channelId: DAILY_SUMMARY_CHANNEL,
+          } as any,
+        });
+      } else {
+        for (const d of days) {
+          await Notifications.scheduleNotificationAsync({
+            content,
+            trigger: {
+              type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+              weekday: d + 1,
+              hour,
+              minute,
+              channelId: DAILY_SUMMARY_CHANNEL,
+            } as any,
+          });
+        }
+      }
+    }
+  } catch (error) {
+    console.warn('Failed to sync scheduled intervention notifications:', error);
   }
 }

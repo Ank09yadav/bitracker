@@ -1,6 +1,11 @@
 import { Platform } from 'react-native';
 
-import type { Habit, UserSettings } from '@/types/habit';
+import type {
+  FocusSessionRecord,
+  Habit,
+  RewardClaim,
+  UserSettings,
+} from '@/types/habit';
 import { normalizeHabit, normalizeSettings } from '@/db/storage';
 
 export interface BitrackerBackupPayload {
@@ -9,6 +14,8 @@ export interface BitrackerBackupPayload {
   exportedAt: string;
   habits: Habit[];
   settings: UserSettings;
+  rewardClaims?: RewardClaim[];
+  focusSessions?: FocusSessionRecord[];
 }
 
 function getFileSystem(): any | null {
@@ -27,13 +34,20 @@ function getFileSystem(): any | null {
   }
 }
 
-export function buildBackupPayload(habits: Habit[], settings: UserSettings): string {
+export function buildBackupPayload(
+  habits: Habit[],
+  settings: UserSettings,
+  rewardClaims: RewardClaim[] = [],
+  focusSessions: FocusSessionRecord[] = []
+): string {
   const payload: BitrackerBackupPayload = {
     app: 'bitracker',
-    schemaVersion: 2,
+    schemaVersion: 3,
     exportedAt: new Date().toISOString(),
     habits,
     settings,
+    rewardClaims,
+    focusSessions,
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -74,13 +88,19 @@ export function buildCsvExport(habits: Habit[]): string {
 export function parseAndValidateBackupPayload(
   rawJson: string,
   todayStr: string
-): { habits: Habit[]; settings: UserSettings; exportedAt?: string } {
+): {
+  habits: Habit[];
+  settings: UserSettings;
+  rewardClaims: RewardClaim[];
+  focusSessions: FocusSessionRecord[];
+  exportedAt?: string;
+} {
   const parsed = JSON.parse(rawJson);
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('Invalid backup file format.');
   }
 
-  // Support both structured v2 payloads and raw { habits, settings } objects
+  // Support v3, v2, and raw { habits, settings } objects
   const rawHabits = Array.isArray(parsed.habits)
     ? parsed.habits
     : Array.isArray(parsed)
@@ -95,10 +115,18 @@ export function parseAndValidateBackupPayload(
   const habits = rawHabits.map((item: any, idx: number) =>
     normalizeHabit(item, todayStr, idx)
   );
+  const rewardClaims: RewardClaim[] = Array.isArray(parsed.rewardClaims)
+    ? parsed.rewardClaims
+    : [];
+  const focusSessions: FocusSessionRecord[] = Array.isArray(parsed.focusSessions)
+    ? parsed.focusSessions
+    : [];
 
   return {
     habits,
     settings,
+    rewardClaims,
+    focusSessions,
     exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : undefined,
   };
 }
@@ -106,15 +134,19 @@ export function parseAndValidateBackupPayload(
 export async function exportBackupFile(
   habits: Habit[],
   settings: UserSettings,
-  format: 'json' | 'csv'
+  format: 'json' | 'csv',
+  rewardClaims: RewardClaim[] = [],
+  focusSessions: FocusSessionRecord[] = []
 ): Promise<{ success: boolean; message: string }> {
-  const content = format === 'json'
-    ? buildBackupPayload(habits, settings)
-    : buildCsvExport(habits);
+  const content =
+    format === 'json'
+      ? buildBackupPayload(habits, settings, rewardClaims, focusSessions)
+      : buildCsvExport(habits);
   const stamp = new Date().toISOString().slice(0, 10);
-  const fileName = format === 'json'
-    ? `bitracker-backup-${stamp}.json`
-    : `bitracker-export-${stamp}.csv`;
+  const fileName =
+    format === 'json'
+      ? `bitracker-backup-${stamp}.json`
+      : `bitracker-export-${stamp}.csv`;
   const mimeType = format === 'json' ? 'application/json' : 'text/csv';
 
   if (Platform.OS === 'web' && typeof document !== 'undefined') {
@@ -157,7 +189,12 @@ export async function exportBackupFile(
 
 export async function pickAndParseBackupFile(
   todayStr: string
-): Promise<{ habits: Habit[]; settings: UserSettings } | null> {
+): Promise<{
+  habits: Habit[];
+  settings: UserSettings;
+  rewardClaims: RewardClaim[];
+  focusSessions: FocusSessionRecord[];
+} | null> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const DocumentPicker = require('expo-document-picker');
   const result = await DocumentPicker.getDocumentAsync({
@@ -186,13 +223,20 @@ export async function pickAndParseBackupFile(
   }
 
   const parsed = parseAndValidateBackupPayload(rawText, todayStr);
-  return { habits: parsed.habits, settings: parsed.settings };
+  return {
+    habits: parsed.habits,
+    settings: parsed.settings,
+    rewardClaims: parsed.rewardClaims,
+    focusSessions: parsed.focusSessions,
+  };
 }
 
 export async function writeRollingAutoBackup(
   habits: Habit[],
   settings: UserSettings,
-  todayStr: string
+  todayStr: string,
+  rewardClaims: RewardClaim[] = [],
+  focusSessions: FocusSessionRecord[] = []
 ): Promise<boolean> {
   if (Platform.OS === 'web' || habits.length === 0) return false;
   const FS = getFileSystem();
@@ -206,7 +250,7 @@ export async function writeRollingAutoBackup(
     }
 
     const targetPath = `${dir}bitracker-auto-${todayStr}.json`;
-    const payload = buildBackupPayload(habits, settings);
+    const payload = buildBackupPayload(habits, settings, rewardClaims, focusSessions);
     await FS.writeAsStringAsync(targetPath, payload);
 
     // Prune older auto-backups beyond 7 snapshots
@@ -255,10 +299,20 @@ export async function listAutoBackups(): Promise<{ name: string; uri: string; da
 export async function restoreFromLocalUri(
   uri: string,
   todayStr: string
-): Promise<{ habits: Habit[]; settings: UserSettings }> {
+): Promise<{
+  habits: Habit[];
+  settings: UserSettings;
+  rewardClaims: RewardClaim[];
+  focusSessions: FocusSessionRecord[];
+}> {
   const FS = getFileSystem();
   if (!FS) throw new Error('File system module unavailable.');
   const raw = await FS.readAsStringAsync(uri);
   const parsed = parseAndValidateBackupPayload(raw, todayStr);
-  return { habits: parsed.habits, settings: parsed.settings };
+  return {
+    habits: parsed.habits,
+    settings: parsed.settings,
+    rewardClaims: parsed.rewardClaims,
+    focusSessions: parsed.focusSessions,
+  };
 }

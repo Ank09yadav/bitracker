@@ -1,19 +1,31 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
+  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
 import { HeatmapGrid, buildDateCellsForRange } from '@/components/heatmap-grid';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+import { AppCard } from '@/components/ui/app-card';
+import { AppHeader } from '@/components/ui/app-header';
+import { EmptyState } from '@/components/ui/empty-state';
+import { ProgressBar } from '@/components/ui/progress-bar';
+import { StatusPill } from '@/components/ui/status-pill';
+import {
+  BottomTabInset,
+  MaxContentWidth,
+  Radius,
+  Spacing,
+  Typography,
+} from '@/constants/theme';
 import { useHabits, type Habit, type TimeOfDay } from '@/context/habits-context';
 import { useTheme } from '@/hooks/use-theme';
+import { getNoShortsBlockedCount, isNoShortsNativeSupported } from '@/services/no-shorts';
 import {
   addDays,
   formatLocalDate,
@@ -31,9 +43,17 @@ const TIME_LABELS: Record<TimeOfDay, string> = {
 };
 
 export default function StatsScreen() {
-  const { activeHabits, habits, effectiveTodayStr } = useHabits();
+  const { activeHabits, habits, settings, focusSessions, effectiveTodayStr } = useHabits();
   const theme = useTheme();
+  const router = useRouter();
   const [timeRange, setTimeRange] = useState<'week' | 'month' | 'year'>('week');
+  const [shortsBlockedCount, setShortsBlockedCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (isNoShortsNativeSupported()) {
+      getNoShortsBlockedCount().then(setShortsBlockedCount).catch(() => {});
+    }
+  }, []);
 
   const rangeDays = timeRange === 'week' ? 7 : timeRange === 'month' ? 30 : 365;
   const todayDate = useMemo(() => parseLocalDate(effectiveTodayStr), [effectiveTodayStr]);
@@ -66,7 +86,44 @@ export default function StatsScreen() {
     return { current, previous, delta };
   }, [habits, effectiveTodayStr, rangeDays]);
 
-  // Streaks across all habits
+  const todayAndWeekProgress = useMemo(() => {
+    let doneToday = 0;
+    let schedToday = 0;
+    activeHabits.forEach((h) => {
+      if (isHabitScheduledOnFrequency(h.frequency, todayDate, h.createdAt)) {
+        const rec = h.history[effectiveTodayStr];
+        if (!isRecordSkipped(rec)) schedToday++;
+        if (isRecordCompleted(h, rec)) doneToday++;
+      }
+    });
+
+    let doneWeek = 0;
+    let schedWeek = 0;
+    for (let i = 0; i < 7; i++) {
+      const dateStr = addDays(effectiveTodayStr, -i);
+      const d = parseLocalDate(dateStr);
+      activeHabits.forEach((h) => {
+        if (isHabitScheduledOnFrequency(h.frequency, d, h.createdAt)) {
+          const rec = h.history[dateStr];
+          if (!isRecordSkipped(rec)) schedWeek++;
+          if (isRecordCompleted(h, rec)) doneWeek++;
+        }
+      });
+    }
+
+    const dailyTarget = settings.dailyGoalTarget > 0 ? settings.dailyGoalTarget : schedToday;
+    const weeklyTarget = settings.weeklyObjective > 0 ? settings.weeklyObjective : schedWeek;
+
+    return {
+      doneToday,
+      dailyTarget,
+      dailyPct: dailyTarget > 0 ? Math.min(100, Math.round((doneToday / dailyTarget) * 100)) : 0,
+      doneWeek,
+      weeklyTarget,
+      weeklyPct: weeklyTarget > 0 ? Math.min(100, Math.round((doneWeek / weeklyTarget) * 100)) : 0,
+    };
+  }, [activeHabits, effectiveTodayStr, todayDate, settings.dailyGoalTarget, settings.weeklyObjective]);
+
   const streakSummary = useMemo(() => {
     let bestCurrent = 0;
     let bestLongest = 0;
@@ -85,7 +142,6 @@ export default function StatsScreen() {
     };
   }, [activeHabits]);
 
-  // Best day of week in active window
   const bestDayStats = useMemo(() => {
     const scheduledByDow = Array(7).fill(0);
     const completedByDow = Array(7).fill(0);
@@ -108,7 +164,7 @@ export default function StatsScreen() {
     let bestIndex = -1;
     let bestRate = -1;
     for (let d = 0; d < 7; d++) {
-      if (scheduledByDow[d] > 0) {
+      if (scheduledByDow[d] > 0 && completedByDow[d] > 0) {
         const rate = completedByDow[d] / scheduledByDow[d];
         if (rate > bestRate) {
           bestRate = rate;
@@ -118,12 +174,11 @@ export default function StatsScreen() {
     }
 
     return {
-      dayName: bestIndex >= 0 ? DAYS_SHORT[bestIndex] : 'N/A',
-      ratePct: bestRate >= 0 ? Math.round(bestRate * 100) : 0,
+      dayName: bestIndex >= 0 ? DAYS_SHORT[bestIndex] : 'Not enough data',
+      ratePct: bestRate >= 0 ? Math.round(bestRate * 100) : null,
     };
   }, [activeHabits, effectiveTodayStr, rangeDays]);
 
-  // Bar Chart buckets depending on timeRange
   const chartBuckets = useMemo(() => {
     const buckets: { label: string; rate: number }[] = [];
 
@@ -147,7 +202,6 @@ export default function StatsScreen() {
         });
       }
     } else if (timeRange === 'month') {
-      // 4 weekly buckets
       for (let w = 3; w >= 0; w--) {
         let sched = 0;
         let done = 0;
@@ -169,7 +223,6 @@ export default function StatsScreen() {
         });
       }
     } else {
-      // Last 6 months
       for (let m = 5; m >= 0; m--) {
         const ref = new Date(todayDate.getFullYear(), todayDate.getMonth() - m, 1);
         const year = ref.getFullYear();
@@ -205,7 +258,15 @@ export default function StatsScreen() {
     };
   }, [activeHabits, effectiveTodayStr, timeRange, todayDate]);
 
-  // 24-week GitHub-style Contribution Heatmap
+  const focusSummary = useMemo(() => {
+    const cutoffStr = addDays(effectiveTodayStr, -(rangeDays - 1));
+    const inPeriod = focusSessions.filter((s) => s.endedAt.slice(0, 10) >= cutoffStr);
+    return {
+      sessionsCount: inPeriod.length,
+      minutesTotal: inPeriod.reduce((acc, s) => acc + s.durationMinutes, 0),
+    };
+  }, [focusSessions, effectiveTodayStr, rangeDays]);
+
   const yearlyHeatmapCells = useMemo(
     () =>
       buildDateCellsForRange(effectiveTodayStr, 168, (dateStr) => {
@@ -226,7 +287,6 @@ export default function StatsScreen() {
     [activeHabits, effectiveTodayStr]
   );
 
-  // Strongest Time-of-Day window insight
   const timeOfDayInsight = useMemo(() => {
     const groups: Record<TimeOfDay, { sum: number; count: number }> = {
       morning: { sum: 0, count: 0 },
@@ -251,9 +311,9 @@ export default function StatsScreen() {
       }
     });
 
-    return bestSlot
+    return bestSlot && bestAvg > 0
       ? `${TIME_LABELS[bestSlot]} routines (${Math.round(bestAvg)}% avg strength)`
-      : 'Add habits to unlock routine insights';
+      : 'Complete a few days of tracking to unlock routine insights';
   }, [activeHabits]);
 
   const getHabitPeriodRate = (habit: Habit) => {
@@ -277,302 +337,449 @@ export default function StatsScreen() {
       ? `${computePeriodStats.delta >= 0 ? '+' : ''}${computePeriodStats.delta}% vs prior ${timeRange}`
       : 'First period tracked';
 
+  const hasAnyLogs = useMemo(
+    () => habits.some((h) => Object.keys(h.history).length > 0),
+    [habits]
+  );
+
   return (
-    <ThemedView style={styles.container}>
+    <View style={[styles.container, { backgroundColor: theme.canvas }]}>
       <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
-        <View style={styles.header}>
-          <ThemedText type="subtitle" style={styles.title}>
-            Stats & Insights
-          </ThemedText>
-          <ThemedText themeColor="textSecondary" style={styles.subtitle}>
-            100% real on-device consistency metrics
-          </ThemedText>
-        </View>
+        <AppHeader
+          title="Stats & Insights"
+          subtitle="100% real on-device consistency metrics"
+        />
 
         <ScrollView
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: BottomTabInset + Spacing.xl },
+          ]}
         >
-          {/* Time range selector */}
-          <View style={styles.rangeSelector}>
-            {(['week', 'month', 'year'] as const).map((range) => {
-              const active = timeRange === range;
-              return (
-                <TouchableOpacity
-                  key={range}
-                  onPress={() => setTimeRange(range)}
-                  style={[
-                    styles.rangeButton,
-                    active && { backgroundColor: theme.text },
-                  ]}
-                >
-                  <ThemedText
-                    style={[
-                      styles.rangeText,
-                      { color: active ? theme.background : theme.textSecondary },
-                    ]}
-                  >
-                    {range === 'week' ? 'Week' : range === 'month' ? 'Month' : 'Year'}
-                  </ThemedText>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          {/* Key Stats Cards Grid */}
-          <View style={styles.statsGrid}>
-            <ThemedView type="backgroundElement" style={styles.statCard}>
-              <View style={styles.statCardHeader}>
-                <ThemedText themeColor="textSecondary" style={styles.statLabel}>
-                  Completion Rate
-                </ThemedText>
-                <Ionicons name="analytics" color="#14b8a6" size={15} />
-              </View>
-              <ThemedText style={styles.statValue}>{computePeriodStats.current.rate}%</ThemedText>
-              <ThemedText themeColor="textSecondary" style={styles.statSubText}>
-                {deltaLabel}
-              </ThemedText>
-            </ThemedView>
-
-            <ThemedView type="backgroundElement" style={styles.statCard}>
-              <View style={styles.statCardHeader}>
-                <ThemedText themeColor="textSecondary" style={styles.statLabel}>
-                  Top Streak
-                </ThemedText>
-                <Ionicons name="flame" color="#f97316" size={15} />
-              </View>
-              <ThemedText style={styles.statValue}>{streakSummary.bestCurrent}</ThemedText>
-              <ThemedText themeColor="textSecondary" style={styles.statSubText}>
-                Best record: {streakSummary.bestLongest}
-              </ThemedText>
-            </ThemedView>
-
-            <ThemedView type="backgroundElement" style={styles.statCard}>
-              <View style={styles.statCardHeader}>
-                <ThemedText themeColor="textSecondary" style={styles.statLabel}>
-                  Completed
-                </ThemedText>
-                <Ionicons name="checkmark-circle" color="#10b981" size={15} />
-              </View>
-              <ThemedText style={styles.statValue}>{computePeriodStats.current.completed}</ThemedText>
-              <ThemedText themeColor="textSecondary" style={styles.statSubText}>
-                of {computePeriodStats.current.scheduled} scheduled
-              </ThemedText>
-            </ThemedView>
-
-            <ThemedView type="backgroundElement" style={styles.statCard}>
-              <View style={styles.statCardHeader}>
-                <ThemedText themeColor="textSecondary" style={styles.statLabel}>
-                  Avg Strength
-                </ThemedText>
-                <Ionicons name="fitness" color="#6366f1" size={15} />
-              </View>
-              <ThemedText style={styles.statValue}>{streakSummary.avgStrength}%</ThemedText>
-              <ThemedText themeColor="textSecondary" style={styles.statSubText}>
-                Best day: {bestDayStats.dayName} ({bestDayStats.ratePct}%)
-              </ThemedText>
-            </ThemedView>
-          </View>
-
-          {/* Insight Callout */}
-          <ThemedView type="backgroundElement" style={styles.insightBanner}>
-            <Ionicons name="bulb-outline" size={18} color="#eab308" />
-            <View style={{ flex: 1 }}>
-              <ThemedText style={styles.insightTitle}>Strongest Focus Window</ThemedText>
-              <ThemedText themeColor="textSecondary" style={styles.insightText}>
-                {timeOfDayInsight}
-              </ThemedText>
-            </View>
-          </ThemedView>
-
-          {/* Bar Chart */}
-          <ThemedView type="backgroundElement" style={styles.chartSection}>
-            <View style={styles.sectionHeader}>
-              <View>
-                <ThemedText style={styles.sectionTitle}>
-                  {timeRange === 'week'
-                    ? 'Past 7 Days'
-                    : timeRange === 'month'
-                      ? 'Past 4 Weeks'
-                      : 'Past 6 Months'}
-                </ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.sectionSubTitle}>
-                  Completion percentage per interval
-                </ThemedText>
-              </View>
-              <Ionicons name="bar-chart" color={theme.textSecondary} size={16} />
-            </View>
-
-            <View style={styles.barChartContainer}>
-              {chartBuckets.buckets.map((item, index) => (
-                <View key={`${item.label}-${index}`} style={styles.chartCol}>
-                  <ThemedText themeColor="textSecondary" style={styles.barValueLabel}>
-                    {item.rate}%
-                  </ThemedText>
-                  <View style={styles.barTrack}>
-                    <View style={[styles.barFill, { height: `${item.rate}%` }]} />
-                  </View>
-                  <ThemedText themeColor="textSecondary" style={styles.barLabel}>
-                    {item.label}
-                  </ThemedText>
-                </View>
-              ))}
-            </View>
-            <View style={styles.chartFooter}>
-              <ThemedText themeColor="textSecondary" style={styles.chartFooterText}>
-                Lowest: {chartBuckets.lowest.label} ({chartBuckets.lowest.rate}%)
-              </ThemedText>
-              <ThemedText themeColor="textSecondary" style={styles.chartFooterText}>
-                Highest: {chartBuckets.highest.label} ({chartBuckets.highest.rate}%)
-              </ThemedText>
-            </View>
-          </ThemedView>
-
-          {/* 24-Week Contribution Heatmap */}
-          <ThemedView type="backgroundElement" style={styles.chartSection}>
-            <View style={styles.sectionHeader}>
-              <View>
-                <ThemedText style={styles.sectionTitle}>24-Week Consistency Grid</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.sectionSubTitle}>
-                  Overall daily completion intensity
-                </ThemedText>
-              </View>
-              <Ionicons name="grid" color={theme.textSecondary} size={16} />
-            </View>
-
-            <HeatmapGrid
-              cells={yearlyHeatmapCells}
-              accentColor="#10b981"
-              cellSize={13}
-              gap={3}
+          {activeHabits.length === 0 ? (
+            <EmptyState
+              icon={<Ionicons name="stats-chart-outline" size={28} color={theme.primary} />}
+              title="Tracking has not started yet"
+              description="Create or install your first habits to see real streaks, strength trends, and your 24-week heatmap."
+              primaryActionLabel="Go to Habits"
+              onPrimaryAction={() => router.navigate('/habits' as any)}
             />
-          </ThemedView>
-
-          {/* Habit Breakdown */}
-          <ThemedView type="backgroundElement" style={styles.chartSection}>
-            <View style={styles.sectionHeader}>
-              <View>
-                <ThemedText style={styles.sectionTitle}>Habit Breakdown</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.sectionSubTitle}>
-                  Rate in selected period • Habit Strength %
-                </ThemedText>
-              </View>
-              <Ionicons name="list" color={theme.textSecondary} size={16} />
-            </View>
-
-            {activeHabits.length === 0 ? (
-              <ThemedText themeColor="textSecondary" style={{ fontSize: 13 }}>
-                No active habits yet. Add habits to see per-habit analytics.
-              </ThemedText>
-            ) : (
-              <View style={styles.breakdownList}>
-                {activeHabits.map((habit) => {
-                  const rate = getHabitPeriodRate(habit);
+          ) : (
+            <>
+              {/* Segmented Time Range */}
+              <View style={[styles.rangeSelector, { backgroundColor: theme.subtle }]}>
+                {(['week', 'month', 'year'] as const).map((range) => {
+                  const active = timeRange === range;
                   return (
-                    <View key={habit.id} style={styles.breakdownRow}>
-                      <View style={styles.breakdownMeta}>
-                        <ThemedText style={styles.breakdownName} numberOfLines={1}>
-                          {habit.icon} {habit.name}
-                        </ThemedText>
-                        <ThemedText style={styles.breakdownRate}>
-                          {rate}% • 💪 {habit.habitStrength}%
-                        </ThemedText>
-                      </View>
-                      <View style={styles.progressTrack}>
-                        <View
-                          style={[
-                            styles.progressBar,
-                            { width: `${rate}%`, backgroundColor: habit.color },
-                          ]}
-                        />
-                      </View>
-                    </View>
+                    <TouchableOpacity
+                      key={range}
+                      onPress={() => setTimeRange(range)}
+                      style={[
+                        styles.rangeButton,
+                        active && { backgroundColor: theme.surface },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          Typography.meta,
+                          { color: active ? theme.textPrimary : theme.textSecondary },
+                        ]}
+                      >
+                        {range === 'week' ? 'Week' : range === 'month' ? 'Month' : 'Year'}
+                      </Text>
+                    </TouchableOpacity>
                   );
                 })}
               </View>
-            )}
-          </ThemedView>
+
+              {!hasAnyLogs && (
+                <StatusPill
+                  label="No completions logged yet — complete your first habit on Today"
+                  tone="neutral"
+                  style={{ alignSelf: 'flex-start' }}
+                />
+              )}
+
+              {/* 2x2 KPI Cards */}
+              <View style={styles.statsGrid}>
+                <AppCard style={styles.statCard}>
+                  <View style={styles.statTop}>
+                    <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                      Completion Rate
+                    </Text>
+                    <Ionicons name="analytics" size={16} color={theme.primary} />
+                  </View>
+                  <Text style={[Typography.screenTitle, Typography.tabular, { color: theme.textPrimary }]}>
+                    {computePeriodStats.current.rate}%
+                  </Text>
+                  <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                    {deltaLabel}
+                  </Text>
+                </AppCard>
+
+                <AppCard style={styles.statCard}>
+                  <View style={styles.statTop}>
+                    <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                      Top Streak
+                    </Text>
+                    <Ionicons name="flame" size={16} color="#F97316" />
+                  </View>
+                  <Text style={[Typography.screenTitle, Typography.tabular, { color: theme.textPrimary }]}>
+                    {streakSummary.bestCurrent}
+                  </Text>
+                  <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                    Best record: {streakSummary.bestLongest}
+                  </Text>
+                </AppCard>
+
+                <AppCard style={styles.statCard}>
+                  <View style={styles.statTop}>
+                    <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                      Completed
+                    </Text>
+                    <Ionicons name="checkmark-circle" size={16} color={theme.success} />
+                  </View>
+                  <Text style={[Typography.screenTitle, Typography.tabular, { color: theme.textPrimary }]}>
+                    {computePeriodStats.current.completed}
+                  </Text>
+                  <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                    of {computePeriodStats.current.scheduled} scheduled
+                  </Text>
+                </AppCard>
+
+                <AppCard style={styles.statCard}>
+                  <View style={styles.statTop}>
+                    <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                      Avg Strength
+                    </Text>
+                    <Ionicons name="fitness" size={16} color={theme.focus} />
+                  </View>
+                  <Text style={[Typography.screenTitle, Typography.tabular, { color: theme.textPrimary }]}>
+                    {streakSummary.avgStrength}%
+                  </Text>
+                  <Text style={[Typography.micro, { color: theme.textSecondary }]} numberOfLines={1}>
+                    {bestDayStats.ratePct !== null
+                      ? `Best day: ${bestDayStats.dayName} (${bestDayStats.ratePct}%)`
+                      : bestDayStats.dayName}
+                  </Text>
+                </AppCard>
+              </View>
+
+              {/* Goal Progress Card */}
+              <AppCard style={styles.sectionCard}>
+                <View style={styles.sectionHeader}>
+                  <View>
+                    <Text style={[Typography.cardTitle, { color: theme.textPrimary }]}>
+                      Goal Progress
+                    </Text>
+                    <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                      {settings.dailyGoalTarget > 0 || settings.weeklyObjective > 0
+                        ? 'Based on your custom Targets in Profile'
+                        : 'Auto-matched to your scheduled habits'}
+                    </Text>
+                  </View>
+                  <Ionicons name="flag-outline" size={18} color={theme.primary} />
+                </View>
+
+                <View style={styles.goalRow}>
+                  <View style={styles.goalLabelRow}>
+                    <Text style={[Typography.meta, { color: theme.textPrimary }]}>
+                      Daily Target
+                    </Text>
+                    <Text style={[Typography.meta, Typography.tabular, { color: theme.primary }]}>
+                      {todayAndWeekProgress.doneToday} / {todayAndWeekProgress.dailyTarget} (
+                      {todayAndWeekProgress.dailyPct}%)
+                    </Text>
+                  </View>
+                  <ProgressBar progress={todayAndWeekProgress.dailyPct} color={theme.primary} height={7} />
+                </View>
+
+                <View style={styles.goalRow}>
+                  <View style={styles.goalLabelRow}>
+                    <Text style={[Typography.meta, { color: theme.textPrimary }]}>
+                      Weekly Objective
+                    </Text>
+                    <Text style={[Typography.meta, Typography.tabular, { color: theme.focus }]}>
+                      {todayAndWeekProgress.doneWeek} / {todayAndWeekProgress.weeklyTarget} (
+                      {todayAndWeekProgress.weeklyPct}%)
+                    </Text>
+                  </View>
+                  <ProgressBar progress={todayAndWeekProgress.weeklyPct} color={theme.focus} height={7} />
+                </View>
+              </AppCard>
+
+              {/* Strongest Time-of-Day Insight */}
+              <AppCard style={styles.insightCard}>
+                <View style={[styles.insightIcon, { backgroundColor: theme.rewardSoft }]}>
+                  <Ionicons name="bulb-outline" size={18} color={theme.reward} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[Typography.cardTitle, { fontSize: 15, color: theme.textPrimary }]}>
+                    Strongest Routine Window
+                  </Text>
+                  <Text style={[Typography.meta, { color: theme.textSecondary, marginTop: 2 }]}>
+                    {timeOfDayInsight}
+                  </Text>
+                </View>
+              </AppCard>
+
+              {/* Bar Chart */}
+              <AppCard style={styles.sectionCard}>
+                <View style={styles.sectionHeader}>
+                  <View>
+                    <Text style={[Typography.cardTitle, { color: theme.textPrimary }]}>
+                      {timeRange === 'week'
+                        ? 'Past 7 Days'
+                        : timeRange === 'month'
+                          ? 'Past 4 Weeks'
+                          : 'Past 6 Months'}
+                    </Text>
+                    <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                      Completion percentage per interval
+                    </Text>
+                  </View>
+                  <Ionicons name="bar-chart" size={17} color={theme.textSecondary} />
+                </View>
+
+                <View style={styles.barChartContainer}>
+                  {chartBuckets.buckets.map((item, index) => (
+                    <View key={`${item.label}-${index}`} style={styles.chartCol}>
+                      <Text style={[Typography.micro, Typography.tabular, { color: theme.textSecondary, fontSize: 10, marginBottom: 4 }]}>
+                        {item.rate}%
+                      </Text>
+                      <View style={[styles.barTrack, { backgroundColor: theme.subtle }]}>
+                        <View
+                          style={[
+                            styles.barFill,
+                            {
+                              height: `${item.rate}%`,
+                              backgroundColor: theme.primary,
+                            },
+                          ]}
+                        />
+                      </View>
+                      <Text style={[Typography.micro, { color: theme.textSecondary, marginTop: 6, fontSize: 10 }]}>
+                        {item.label}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+
+                <View style={[styles.chartFooter, { borderTopColor: theme.border }]}>
+                  <Text style={[Typography.micro, Typography.tabular, { color: theme.textSecondary }]}>
+                    Lowest: {chartBuckets.lowest.label} ({chartBuckets.lowest.rate}%)
+                  </Text>
+                  <Text style={[Typography.micro, Typography.tabular, { color: theme.textSecondary }]}>
+                    Peak: {chartBuckets.highest.label} ({chartBuckets.highest.rate}%)
+                  </Text>
+                </View>
+              </AppCard>
+
+              {/* Focus & Detox Summary */}
+              <View style={styles.twoColRow}>
+                <AppCard style={styles.statCard}>
+                  <View style={styles.statTop}>
+                    <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                      Focus Time
+                    </Text>
+                    <Ionicons name="timer-outline" size={16} color={theme.focus} />
+                  </View>
+                  <Text style={[Typography.sectionTitle, Typography.tabular, { color: theme.textPrimary }]}>
+                    {focusSummary.minutesTotal}m
+                  </Text>
+                  <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                    {focusSummary.sessionsCount} session{focusSummary.sessionsCount === 1 ? '' : 's'} in period
+                  </Text>
+                </AppCard>
+
+                <AppCard style={styles.statCard}>
+                  <View style={styles.statTop}>
+                    <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                      Shorts Blocked
+                    </Text>
+                    <Ionicons name="shield-checkmark-outline" size={16} color={theme.detox} />
+                  </View>
+                  <Text style={[Typography.sectionTitle, Typography.tabular, { color: theme.textPrimary }]}>
+                    {shortsBlockedCount !== null ? shortsBlockedCount : '—'}
+                  </Text>
+                  <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                    {shortsBlockedCount !== null ? 'Total blocked on-device' : 'Android build only'}
+                  </Text>
+                </AppCard>
+              </View>
+
+              {/* 24-Week Overall Heatmap */}
+              <AppCard style={styles.sectionCard}>
+                <View style={styles.sectionHeader}>
+                  <View>
+                    <Text style={[Typography.cardTitle, { color: theme.textPrimary }]}>
+                      24-Week Consistency Grid
+                    </Text>
+                    <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                      Overall daily completion intensity (168 days)
+                    </Text>
+                  </View>
+                  <Ionicons name="grid" size={17} color={theme.textSecondary} />
+                </View>
+
+                <HeatmapGrid
+                  cells={yearlyHeatmapCells}
+                  accentColor={theme.primary}
+                  cellSize={13}
+                  gap={3}
+                  showLegend
+                  rangeLabel="Last 24 weeks"
+                />
+              </AppCard>
+
+              {/* Per-Habit Breakdown */}
+              <AppCard style={styles.sectionCard}>
+                <View style={styles.sectionHeader}>
+                  <View>
+                    <Text style={[Typography.cardTitle, { color: theme.textPrimary }]}>
+                      Habit Breakdown
+                    </Text>
+                    <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                      Period rate · Habit Strength
+                    </Text>
+                  </View>
+                  <Ionicons name="list" size={17} color={theme.textSecondary} />
+                </View>
+
+                <View style={{ gap: Spacing.md }}>
+                  {activeHabits.map((habit) => {
+                    const rate = getHabitPeriodRate(habit);
+                    return (
+                      <TouchableOpacity
+                        key={habit.id}
+                        activeOpacity={0.75}
+                        onPress={() => router.navigate(`/habit/${habit.id}` as any)}
+                        style={{ gap: 6 }}
+                      >
+                        <View style={styles.goalLabelRow}>
+                          <Text
+                            style={[Typography.meta, { color: theme.textPrimary, flex: 1 }]}
+                            numberOfLines={1}
+                          >
+                            {habit.icon} {habit.name}
+                          </Text>
+                          <Text style={[Typography.micro, Typography.tabular, { color: theme.textSecondary }]}>
+                            {rate}% · 💪 {habit.habitStrength}%
+                          </Text>
+                        </View>
+                        <ProgressBar progress={rate} color={habit.color} height={7} />
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </AppCard>
+            </>
+          )}
         </ScrollView>
       </SafeAreaView>
-    </ThemedView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  safeArea: { flex: 1 },
-  header: { paddingHorizontal: Spacing.four, paddingVertical: Spacing.three },
-  title: { fontWeight: '800' },
-  subtitle: { fontSize: 13, marginTop: 2, fontWeight: '500' },
-  scrollContent: {
-    paddingHorizontal: Spacing.four,
-    paddingBottom: BottomTabInset + Spacing.six,
+  safeArea: {
+    flex: 1,
+    width: '100%',
     maxWidth: MaxContentWidth,
     alignSelf: 'center',
-    width: '100%',
+  },
+  scrollContent: {
+    paddingHorizontal: Spacing.lg,
+    gap: Spacing.base,
   },
   rangeSelector: {
     flexDirection: 'row',
-    borderRadius: 16,
-    backgroundColor: 'rgba(148, 163, 184, 0.08)',
-    padding: Spacing.one,
-    marginBottom: Spacing.four,
+    borderRadius: Radius.md,
+    padding: 4,
+    gap: 4,
   },
-  rangeButton: { flex: 1, paddingVertical: Spacing.two, borderRadius: 12, alignItems: 'center' },
-  rangeText: { fontSize: 14, fontWeight: '700' },
-  statsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.three, marginBottom: Spacing.three },
-  statCard: { flex: 1, minWidth: '45%', borderRadius: 24, padding: Spacing.four },
-  statCardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
-  statLabel: { fontSize: 12, fontWeight: '600' },
-  statValue: { fontSize: 24, fontWeight: '800', marginVertical: 4 },
-  statSubText: { fontSize: 11, fontWeight: '500' },
-  insightBanner: {
+  rangeButton: {
+    flex: 1,
+    paddingVertical: Spacing.sm,
+    borderRadius: Radius.sm,
+    alignItems: 'center',
+  },
+  statsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.md,
+  },
+  twoColRow: {
+    flexDirection: 'row',
+    gap: Spacing.md,
+  },
+  statCard: {
+    flex: 1,
+    minWidth: '45%',
+    gap: 4,
+  },
+  statTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  sectionCard: {
+    gap: Spacing.md,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+  },
+  goalRow: {
+    gap: 6,
+  },
+  goalLabelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: Spacing.sm,
+  },
+  insightCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.three,
-    borderRadius: 20,
-    padding: Spacing.three + 2,
-    marginBottom: Spacing.four,
+    gap: Spacing.md,
   },
-  insightTitle: { fontSize: 13, fontWeight: '800' },
-  insightText: { fontSize: 12, fontWeight: '500', marginTop: 2 },
-  chartSection: { borderRadius: 28, padding: Spacing.four, marginBottom: Spacing.four },
-  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: Spacing.three },
-  sectionTitle: { fontSize: 16, fontWeight: '800' },
-  sectionSubTitle: { fontSize: 12, marginTop: 2, fontWeight: '500' },
+  insightIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   barChartContainer: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-end',
     height: 150,
-    paddingVertical: Spacing.two,
+    paddingVertical: Spacing.xs,
   },
-  chartCol: { alignItems: 'center', flex: 1 },
-  barValueLabel: { fontSize: 9, fontWeight: '700', marginBottom: 4 },
+  chartCol: {
+    alignItems: 'center',
+    flex: 1,
+  },
   barTrack: {
     width: 26,
-    height: 100,
-    backgroundColor: 'rgba(148, 163, 184, 0.1)',
+    height: 98,
     borderRadius: 8,
     justifyContent: 'flex-end',
     overflow: 'hidden',
   },
-  barFill: { backgroundColor: '#10b981', borderRadius: 8, width: '100%' },
-  barLabel: { fontSize: 10, fontWeight: '600', marginTop: Spacing.two },
+  barFill: {
+    borderRadius: 8,
+    width: '100%',
+  },
   chartFooter: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginTop: Spacing.three,
+    paddingTop: Spacing.sm,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(148, 163, 184, 0.08)',
-    paddingTop: Spacing.two,
   },
-  chartFooterText: { fontSize: 11, fontWeight: '600' },
-  breakdownList: { gap: Spacing.three },
-  breakdownRow: { gap: Spacing.one + 2 },
-  breakdownMeta: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: Spacing.two },
-  breakdownName: { fontSize: 14, fontWeight: '700', flex: 1 },
-  breakdownRate: { fontSize: 12, fontWeight: '800' },
-  progressTrack: { height: 8, borderRadius: 4, backgroundColor: 'rgba(148, 163, 184, 0.1)', overflow: 'hidden' },
-  progressBar: { height: '100%', borderRadius: 4 },
 });

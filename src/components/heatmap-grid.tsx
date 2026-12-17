@@ -1,7 +1,8 @@
 import React from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { useActiveColorScheme } from '@/hooks/use-theme';
+import { Spacing, Typography } from '@/constants/theme';
+import { useActiveColorScheme, useTheme } from '@/hooks/use-theme';
 import { addDays, parseLocalDate } from '@/utils/date';
 
 export interface HeatmapCell {
@@ -15,6 +16,8 @@ interface HeatmapGridProps {
   cellSize?: number;
   gap?: number;
   scrollable?: boolean;
+  showLegend?: boolean;
+  rangeLabel?: string;
 }
 
 /**
@@ -22,12 +25,16 @@ interface HeatmapGridProps {
  */
 export function HeatmapGrid({
   cells,
-  accentColor = '#10b981',
+  accentColor,
   cellSize = 12,
   gap = 3,
   scrollable = true,
+  showLegend = false,
+  rangeLabel,
 }: HeatmapGridProps) {
   const scheme = useActiveColorScheme();
+  const theme = useTheme();
+  const fillAccent = accentColor || theme.primary;
 
   if (cells.length === 0) return null;
 
@@ -46,16 +53,16 @@ export function HeatmapGrid({
     weeks.push(col);
   }
 
-  const emptyColor = scheme === 'dark' ? '#26282c' : '#e5e7eb';
-  const skippedColor = scheme === 'dark' ? '#3f3f46' : '#cbd5e1';
+  const emptyColor = scheme === 'dark' ? '#1E222A' : '#E5E7EB';
+  const skippedColor = scheme === 'dark' ? '#334155' : '#CBD5E1';
 
   const getCellColor = (cell: HeatmapCell | null) => {
     if (!cell) return 'transparent';
     if (cell.intensity < 0) return skippedColor;
     if (cell.intensity === 0) return emptyColor;
-    if (cell.intensity < 0.4) return accentColor + '44';
-    if (cell.intensity < 0.8) return accentColor + '99';
-    return accentColor;
+    if (cell.intensity < 0.4) return fillAccent + '4D';
+    if (cell.intensity < 0.8) return fillAccent + '99';
+    return fillAccent;
   };
 
   const gridContent = (
@@ -78,16 +85,49 @@ export function HeatmapGrid({
     </View>
   );
 
-  if (!scrollable) return gridContent;
-
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={styles.scrollWrap}
-    >
-      {gridContent}
-    </ScrollView>
+    <View style={styles.container}>
+      <View style={styles.gridWithDays}>
+        <View style={[styles.dayAxis, { gap }]}>
+          {['M', '', 'W', '', 'F', '', 'S'].map((lbl, i) => (
+            <View key={i} style={{ height: cellSize, justifyContent: 'center' }}>
+              <Text style={[styles.axisText, { color: theme.textSecondary }]}>{lbl}</Text>
+            </View>
+          ))}
+        </View>
+        {scrollable ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.scrollWrap}
+          >
+            {gridContent}
+          </ScrollView>
+        ) : (
+          gridContent
+        )}
+      </View>
+
+      {showLegend && (
+        <View style={styles.legendRow}>
+          {rangeLabel ? (
+            <Text style={[Typography.micro, { color: theme.textSecondary, marginRight: 'auto' }]}>
+              {rangeLabel}
+            </Text>
+          ) : null}
+          <View style={styles.legendItems}>
+            <Text style={[Typography.micro, { color: theme.textSecondary }]}>Less</Text>
+            <View style={[styles.legendTile, { backgroundColor: emptyColor }]} />
+            <View style={[styles.legendTile, { backgroundColor: fillAccent + '4D' }]} />
+            <View style={[styles.legendTile, { backgroundColor: fillAccent + '99' }]} />
+            <View style={[styles.legendTile, { backgroundColor: fillAccent }]} />
+            <Text style={[Typography.micro, { color: theme.textSecondary }]}>More</Text>
+            <View style={[styles.legendTile, { backgroundColor: skippedColor, marginLeft: 6 }]} />
+            <Text style={[Typography.micro, { color: theme.textSecondary }]}>Skip</Text>
+          </View>
+        </View>
+      )}
+    </View>
   );
 }
 
@@ -105,6 +145,23 @@ export function buildDateCellsForRange(
 }
 
 const styles = StyleSheet.create({
+  container: {
+    gap: Spacing.sm,
+  },
+  gridWithDays: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dayAxis: {
+    flexDirection: 'column',
+  },
+  axisText: {
+    fontSize: 9,
+    fontWeight: '600',
+    width: 10,
+    textAlign: 'center',
+  },
   scrollWrap: {
     paddingVertical: 2,
   },
@@ -113,5 +170,21 @@ const styles = StyleSheet.create({
   },
   col: {
     flexDirection: 'column',
+  },
+  legendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: Spacing.sm,
+  },
+  legendItems: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  legendTile: {
+    width: 10,
+    height: 10,
+    borderRadius: 2,
   },
 });

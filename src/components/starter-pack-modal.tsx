@@ -1,11 +1,12 @@
 import React from 'react';
-import { Modal, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { AppBottomSheet } from '@/components/ui/app-bottom-sheet';
+import { AppButton } from '@/components/ui/app-button';
+import { AppCard } from '@/components/ui/app-card';
+import { Radius, Spacing, Typography } from '@/constants/theme';
 import { STARTER_PACKS, type StarterPack } from '@/constants/presets';
-import { Spacing } from '@/constants/theme';
 import { useHabits } from '@/context/habits-context';
 import { useTheme } from '@/hooks/use-theme';
 import { formatFrequencyLabel } from '@/utils/date';
@@ -37,166 +38,181 @@ export function StarterPackModal({
     }
   };
 
+  const remainingForSelected = selectedPack
+    ? selectedPack.habits.filter((h) => !existingNames.has(h.name.trim().toLowerCase()))
+    : [];
+
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={handleBack}>
-      <View style={styles.overlay}>
-        <ThemedView type="background" style={styles.sheet}>
-          <View style={styles.header}>
-            <TouchableOpacity
+    <AppBottomSheet
+      visible={visible}
+      onClose={handleBack}
+      title={selectedPack ? selectedPack.title : 'Starter Packs'}
+      subtitle={
+        selectedPack
+          ? `${selectedPack.audience} · ${selectedPack.habits.length} habits`
+          : 'Curated routines — zero duplicates added'
+      }
+      footer={
+        selectedPack ? (
+          <View style={styles.footerRow}>
+            <AppButton
+              label="Back"
+              variant="secondary"
               onPress={handleBack}
-              style={[styles.backBtn, { backgroundColor: theme.backgroundElement }]}
-            >
-              <Ionicons name="chevron-back" size={18} color={theme.text} />
-              <ThemedText style={styles.backBtnText}>Back</ThemedText>
-            </TouchableOpacity>
-            <ThemedText style={styles.title} numberOfLines={1}>
-              {selectedPack ? selectedPack.title : 'Starter Packages'}
-            </ThemedText>
-            <TouchableOpacity onPress={onClose} style={styles.closeIconBtn}>
-              <Ionicons name="close-circle" size={24} color={theme.textSecondary} />
-            </TouchableOpacity>
+              style={{ flex: 1 }}
+            />
+            <AppButton
+              label={
+                remainingForSelected.length === 0
+                  ? 'All Habits Added'
+                  : `Add ${remainingForSelected.length} Habit${remainingForSelected.length === 1 ? '' : 's'}`
+              }
+              variant="primary"
+              accentColor={selectedPack.accentColor}
+              disabled={remainingForSelected.length === 0}
+              onPress={async () => {
+                if (remainingForSelected.length === 0) return;
+                await onInstallPack({ ...selectedPack, habits: remainingForSelected });
+                onSelectPack(null);
+                onClose();
+              }}
+              style={{ flex: 1.6 }}
+            />
           </View>
+        ) : undefined
+      }
+    >
+      {selectedPack ? (
+        <View style={styles.detailWrap}>
+          <AppCard subtle style={styles.heroCard}>
+            <View
+              style={[
+                styles.heroIcon,
+                { backgroundColor: selectedPack.accentColor + '20' },
+              ]}
+            >
+              <Text style={{ fontSize: 28 }}>{selectedPack.icon}</Text>
+            </View>
+            <Text style={[Typography.body, { color: theme.textSecondary, textAlign: 'center', fontSize: 14 }]}>
+              {selectedPack.description}
+            </Text>
+          </AppCard>
 
-          <ScrollView showsVerticalScrollIndicator={false}>
-            {selectedPack ? (
-              <View style={styles.detailWrap}>
-                <View style={styles.packHero}>
-                  <View
-                    style={[
-                      styles.heroIcon,
-                      { backgroundColor: selectedPack.accentColor + '20' },
-                    ]}
-                  >
-                    <ThemedText style={{ fontSize: 28 }}>{selectedPack.icon}</ThemedText>
+          <View style={styles.list}>
+            {selectedPack.habits.map((h, idx) => {
+              const alreadyAdded = existingNames.has(h.name.trim().toLowerCase());
+              return (
+                <AppCard key={`${h.name}-${idx}`} padding={Spacing.md}>
+                  <View style={styles.habitRow}>
+                    <Text style={{ fontSize: 22 }}>{h.icon}</Text>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[Typography.cardTitle, { color: theme.textPrimary, fontSize: 15 }]}>
+                        {h.name}
+                      </Text>
+                      <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                        {formatFrequencyLabel(h.frequency)} · {h.progressTarget} {h.progressUnit} ·{' '}
+                        {h.timeOfDay}
+                      </Text>
+                    </View>
+                    {alreadyAdded && (
+                      <View style={[styles.addedPill, { backgroundColor: theme.successSoft }]}>
+                        <Text style={[Typography.micro, { color: theme.success }]}>Added</Text>
+                      </View>
+                    )}
                   </View>
-                  <ThemedText themeColor="textSecondary" style={styles.heroAudience}>
-                    {selectedPack.audience} • {selectedPack.habits.length} habits included
-                  </ThemedText>
-                  <ThemedText themeColor="textSecondary" style={styles.heroDesc}>
-                    {selectedPack.description}
-                  </ThemedText>
-                </View>
-
-                <View style={styles.itemsList}>
-                  {selectedPack.habits.map((h, idx) => {
-                    const alreadyAdded = existingNames.has(h.name.trim().toLowerCase());
-                    return (
-                      <ThemedView
-                        key={`${h.name}-${idx}`}
-                        type="backgroundElement"
-                        style={styles.habitRow}
-                      >
-                        <ThemedText style={{ fontSize: 22 }}>{h.icon}</ThemedText>
-                        <View style={{ flex: 1 }}>
-                          <ThemedText style={styles.habitRowTitle}>{h.name}</ThemedText>
-                          <ThemedText themeColor="textSecondary" style={styles.habitRowMeta}>
-                            {formatFrequencyLabel(h.frequency)} • {h.progressTarget} {h.progressUnit} •{' '}
-                            {h.timeOfDay}
-                          </ThemedText>
-                        </View>
-                        {alreadyAdded && (
-                          <View style={[styles.addedPill, { backgroundColor: '#10b98120' }]}>
-                            <ThemedText style={styles.addedPillText}>Added</ThemedText>
-                          </View>
-                        )}
-                      </ThemedView>
-                    );
-                  })}
-                </View>
-
-                <View style={styles.footerBtns}>
-                  <TouchableOpacity
-                    onPress={handleBack}
-                    style={[styles.secondaryBtn, { backgroundColor: theme.backgroundElement }]}
-                  >
-                    <ThemedText style={styles.secondaryBtnText}>Back</ThemedText>
-                  </TouchableOpacity>
-
-                  {(() => {
-                    const remaining = selectedPack.habits.filter(
-                      (h) => !existingNames.has(h.name.trim().toLowerCase())
-                    );
-                    const allAdded = remaining.length === 0;
-                    return (
-                      <TouchableOpacity
-                        disabled={allAdded}
-                        onPress={async () => {
-                          await onInstallPack({ ...selectedPack, habits: remaining });
-                          onClose();
-                        }}
-                        style={[
-                          styles.installBtn,
-                          { backgroundColor: allAdded ? '#94a3b8' : selectedPack.accentColor },
-                        ]}
-                      >
-                        <ThemedText style={styles.installBtnText}>
-                          {allAdded ? 'Already Added' : `Add ${remaining.length} Habit${remaining.length === 1 ? '' : 's'}`}
-                        </ThemedText>
-                      </TouchableOpacity>
-                    );
-                  })()}
-                </View>
-              </View>
-            ) : (
-              <View style={styles.itemsList}>
-                {STARTER_PACKS.map((pack) => (
-                  <TouchableOpacity
-                    key={pack.id}
-                    activeOpacity={0.85}
-                    onPress={() => onSelectPack(pack)}
-                  >
-                    <ThemedView type="backgroundElement" style={styles.packListCard}>
-                      <View
-                        style={[
-                          styles.packListIcon,
-                          { backgroundColor: pack.accentColor + '20' },
-                        ]}
-                      >
-                        <ThemedText style={{ fontSize: 22 }}>{pack.icon}</ThemedText>
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <ThemedText style={styles.habitRowTitle}>{pack.title}</ThemedText>
-                        <ThemedText themeColor="textSecondary" style={styles.habitRowMeta}>
-                          {pack.audience} • {pack.habits.length} habits
-                        </ThemedText>
-                      </View>
-                      <Ionicons name="chevron-forward" size={18} color={theme.textSecondary} />
-                    </ThemedView>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            )}
-          </ScrollView>
-        </ThemedView>
-      </View>
-    </Modal>
+                </AppCard>
+              );
+            })}
+          </View>
+        </View>
+      ) : (
+        <View style={styles.list}>
+          {STARTER_PACKS.map((pack) => {
+            const remainingCount = pack.habits.filter(
+              (h) => !existingNames.has(h.name.trim().toLowerCase())
+            ).length;
+            return (
+              <TouchableOpacity
+                key={pack.id}
+                activeOpacity={0.85}
+                onPress={() => onSelectPack(pack)}
+              >
+                <AppCard style={styles.packCard}>
+                  <View style={styles.packTop}>
+                    <View style={[styles.packIcon, { backgroundColor: pack.accentColor + '1A' }]}>
+                      <Text style={{ fontSize: 22 }}>{pack.icon}</Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[Typography.cardTitle, { color: theme.textPrimary }]}>
+                        {pack.title}
+                      </Text>
+                      <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                        {pack.audience} · {pack.habits.length} habits
+                        {remainingCount < pack.habits.length
+                          ? ` (${pack.habits.length - remainingCount} added)`
+                          : ''}
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={theme.textSecondary} />
+                  </View>
+                  <Text style={[Typography.body, { color: theme.textSecondary, fontSize: 13 }]}>
+                    {pack.description}
+                  </Text>
+                </AppCard>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      )}
+    </AppBottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
-  sheet: { borderTopLeftRadius: 32, borderTopRightRadius: 32, padding: Spacing.four, maxHeight: '88%' },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: Spacing.three },
-  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
-  backBtnText: { fontSize: 13, fontWeight: '700' },
-  title: { fontSize: 16, fontWeight: '800', flex: 1, textAlign: 'center', marginHorizontal: Spacing.two },
-  closeIconBtn: { padding: 2 },
-  detailWrap: { gap: Spacing.three, paddingBottom: Spacing.three },
-  packHero: { alignItems: 'center', gap: 6 },
-  heroIcon: { width: 58, height: 58, borderRadius: 18, justifyContent: 'center', alignItems: 'center' },
-  heroAudience: { fontSize: 12, fontWeight: '700' },
-  heroDesc: { fontSize: 13, textAlign: 'center', lineHeight: 18 },
-  itemsList: { gap: Spacing.two, paddingBottom: Spacing.three },
-  habitRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three, padding: Spacing.three, borderRadius: 16 },
-  habitRowTitle: { fontSize: 14, fontWeight: '700' },
-  habitRowMeta: { fontSize: 11, fontWeight: '600', marginTop: 2 },
-  addedPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
-  addedPillText: { fontSize: 10, fontWeight: '800', color: '#10b981' },
-  packListCard: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three, padding: Spacing.three, borderRadius: 18 },
-  packListIcon: { width: 44, height: 44, borderRadius: 14, justifyContent: 'center', alignItems: 'center' },
-  footerBtns: { flexDirection: 'row', gap: Spacing.two, marginTop: Spacing.one },
-  secondaryBtn: { flex: 1, height: 48, borderRadius: 14, justifyContent: 'center', alignItems: 'center' },
-  secondaryBtnText: { fontSize: 14, fontWeight: '700' },
-  installBtn: { flex: 1.6, height: 48, borderRadius: 14, justifyContent: 'center', alignItems: 'center' },
-  installBtnText: { color: '#ffffff', fontSize: 14, fontWeight: '700' },
+  detailWrap: {
+    gap: Spacing.base,
+  },
+  heroCard: {
+    alignItems: 'center',
+    gap: Spacing.sm,
+  },
+  heroIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  list: {
+    gap: Spacing.md,
+  },
+  habitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+  },
+  addedPill: {
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 4,
+    borderRadius: Radius.sm,
+  },
+  packCard: {
+    gap: Spacing.sm,
+  },
+  packTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+  },
+  packIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: Radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  footerRow: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+  },
 });

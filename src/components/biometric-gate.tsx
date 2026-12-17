@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AppState, Platform, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { AppState, Platform, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Spacing } from '@/constants/theme';
+import { AppButton } from '@/components/ui/app-button';
+import { Spacing, Typography } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
 interface BiometricGateProps {
@@ -45,12 +44,12 @@ export function BiometricGate({ enabled, children }: BiometricGateProps) {
   }, [enabled]);
 
   useEffect(() => {
-    if (!enabled) {
-      setUnlocked(true);
-      return;
-    }
-    setUnlocked(false);
-    authenticate();
+    if (!enabled || Platform.OS === 'web') return;
+    const timer = setTimeout(() => {
+      setUnlocked(false);
+      authenticate();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [enabled, authenticate]);
 
   useEffect(() => {
@@ -65,30 +64,30 @@ export function BiometricGate({ enabled, children }: BiometricGateProps) {
     return () => sub.remove();
   }, [enabled, unlocked, authenticate]);
 
-  if (!enabled || unlocked) {
+  if (!enabled || Platform.OS === 'web' || unlocked) {
     return <>{children}</>;
   }
 
   return (
-    <ThemedView style={styles.lockContainer}>
-      <View style={[styles.lockIconBox, { backgroundColor: theme.backgroundElement }]}>
-        <Ionicons name="lock-closed" size={36} color="#10b981" />
+    <View style={[styles.lockContainer, { backgroundColor: theme.canvas }]}>
+      <View style={[styles.lockIconBox, { backgroundColor: theme.primarySoft }]}>
+        <Ionicons name="lock-closed" size={34} color={theme.primary} />
       </View>
-      <ThemedText type="subtitle" style={styles.lockTitle}>
+      <Text style={[Typography.screenTitle, { color: theme.textPrimary, fontSize: 22 }]}>
         Bitracker Locked
-      </ThemedText>
-      <ThemedText themeColor="textSecondary" style={styles.lockSubtitle}>
-        Your habits stay 100% private on this device. Unlock to continue.
-      </ThemedText>
-      <TouchableOpacity
-        onPress={authenticate}
-        style={[styles.unlockBtn, { backgroundColor: theme.text }]}
+      </Text>
+      <Text
+        style={[
+          Typography.body,
+          { color: theme.textSecondary, textAlign: 'center', maxWidth: 270, marginTop: 6 },
+        ]}
       >
-        <ThemedText style={[styles.unlockBtnText, { color: theme.background }]}>
-          Unlock App
-        </ThemedText>
-      </TouchableOpacity>
-    </ThemedView>
+        Your habits stay 100% private on this device. Unlock to continue.
+      </Text>
+      <View style={{ width: 200, marginTop: Spacing.lg }}>
+        <AppButton label="Unlock App" onPress={authenticate} variant="primary" />
+      </View>
+    </View>
   );
 }
 
@@ -97,34 +96,14 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    padding: Spacing.four,
+    padding: Spacing.lg,
   },
   lockIconBox: {
-    width: 80,
-    height: 80,
-    borderRadius: 28,
+    width: 78,
+    height: 78,
+    borderRadius: 26,
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: Spacing.three,
-  },
-  lockTitle: {
-    fontWeight: '800',
-    fontSize: 22,
-    marginBottom: Spacing.one,
-  },
-  lockSubtitle: {
-    textAlign: 'center',
-    fontSize: 14,
-    maxWidth: 260,
-    marginBottom: Spacing.four,
-  },
-  unlockBtn: {
-    paddingHorizontal: Spacing.five,
-    paddingVertical: Spacing.three,
-    borderRadius: 16,
-  },
-  unlockBtnText: {
-    fontWeight: '700',
-    fontSize: 15,
+    marginBottom: Spacing.base,
   },
 });

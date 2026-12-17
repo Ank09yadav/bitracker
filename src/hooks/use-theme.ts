@@ -4,14 +4,16 @@ import { useHabits } from '@/context/habits-context';
 
 export function useActiveColorScheme(): 'light' | 'dark' {
   const systemScheme = useSystemColorScheme();
-  let theme: 'light' | 'dark' = systemScheme === 'unspecified' ? 'light' : (systemScheme || 'light');
+  const resolvedSystem: 'light' | 'dark' = systemScheme === 'dark' ? 'dark' : 'light';
+  let theme: 'light' | 'dark' = resolvedSystem;
 
   try {
     const context = useHabits();
     if (context && context.settings && context.settings.theme) {
-      theme = context.settings.theme === 'system'
-        ? (systemScheme === 'unspecified' ? 'light' : (systemScheme || 'light'))
-        : context.settings.theme;
+      theme =
+        context.settings.theme === 'system'
+          ? resolvedSystem
+          : context.settings.theme;
     }
   } catch {
     // If context is not available yet (e.g. rendering outside HabitsProvider)
@@ -24,4 +26,3 @@ export function useTheme() {
   const scheme = useActiveColorScheme();
   return Colors[scheme];
 }
-

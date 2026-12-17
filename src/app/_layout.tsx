@@ -7,6 +7,8 @@ import { useRouter } from 'expo-router';
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import AppTabs from '@/components/app-tabs';
 import { BiometricGate } from '@/components/biometric-gate';
+import { RewardUnlockModal } from '@/components/reward-unlock-modal';
+import { ToastProvider, useToast } from '@/components/ui/toast-banner';
 import { HabitsProvider, useHabits } from '@/context/habits-context';
 import { useActiveColorScheme } from '@/hooks/use-theme';
 import {
@@ -28,6 +30,13 @@ function NotificationHandler() {
     const handleNotificationResponse = async (response: any) => {
       const actionId = response?.actionIdentifier;
       const data = response?.notification?.request?.content?.data;
+      const kind = data?.kind;
+
+      if (kind === 'intervention-followup' || kind === 'intervention-scheduled') {
+        router.navigate('/focus' as any);
+        return;
+      }
+
       const habitId: string | undefined = data?.habitId;
       if (!habitId) return;
 
@@ -85,6 +94,26 @@ function NotificationHandler() {
   return null;
 }
 
+function GlobalRewardUnlockOverlay() {
+  const { newlyUnlockedReward, claimReward, dismissNewlyUnlockedReward } = useHabits();
+  const { showToast } = useToast();
+
+  return (
+    <RewardUnlockModal
+      claim={newlyUnlockedReward}
+      onClaimNow={async (claimId) => {
+        const title = newlyUnlockedReward?.rewardTitle || 'Reward';
+        await claimReward(claimId);
+        showToast({ message: `Claimed "${title}"`, tone: 'success' });
+      }}
+      onSaveForLater={() => {
+        dismissNewlyUnlockedReward();
+        showToast({ message: 'Saved in your Treat Vault', tone: 'info' });
+      }}
+    />
+  );
+}
+
 function AppContent() {
   const scheme = useActiveColorScheme();
   const { settings } = useHabits();
@@ -92,11 +121,14 @@ function AppContent() {
 
   return (
     <ThemeProvider value={theme}>
-      <AnimatedSplashOverlay />
-      <BiometricGate enabled={settings.biometricLockEnabled}>
-        <NotificationHandler />
-        <AppTabs />
-      </BiometricGate>
+      <ToastProvider>
+        <AnimatedSplashOverlay />
+        <BiometricGate enabled={settings.biometricLockEnabled}>
+          <NotificationHandler />
+          <AppTabs />
+          <GlobalRewardUnlockOverlay />
+        </BiometricGate>
+      </ToastProvider>
     </ThemeProvider>
   );
 }

@@ -2,42 +2,70 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   AppState,
-  Modal,
   Platform,
   ScrollView,
   StyleSheet,
   Switch,
-  TextInput,
+  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { isRunningInExpoGo } from 'expo';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
 import { AvatarBadge } from '@/components/avatar-badge';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { GuardrailRulesModal } from '@/components/guardrail-rules-modal';
+import { RewardVaultModal } from '@/components/reward-vault-modal';
+import { AppBottomSheet } from '@/components/ui/app-bottom-sheet';
+import { AppButton } from '@/components/ui/app-button';
+import { AppCard } from '@/components/ui/app-card';
+import { AppInput } from '@/components/ui/app-input';
+import { StatusPill } from '@/components/ui/status-pill';
+import { useToast } from '@/components/ui/toast-banner';
 import { LOCAL_AVATAR_PRESETS } from '@/constants/presets';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
-import { useHabits } from '@/context/habits-context';
-import { useActiveColorScheme, useTheme } from '@/hooks/use-theme';
+import {
+  BottomTabInset,
+  MaxContentWidth,
+  Radius,
+  Spacing,
+  Typography,
+} from '@/constants/theme';
+import { useHabits, type Salutation } from '@/context/habits-context';
+import { useTheme } from '@/hooks/use-theme';
 import {
   exportBackupFile,
   listAutoBackups,
   pickAndParseBackupFile,
   restoreFromLocalUri,
 } from '@/services/backup';
+import { getFocusDndStatus, isFocusDndNativeSupported } from '@/services/focus-dnd';
+import { isNoShortsAccessibilityActive, isNoShortsNativeSupported } from '@/services/no-shorts';
 import {
-  getNoShortsState,
-  isNoShortsAccessibilityActive,
-  isNoShortsNativeSupported,
-  openNoShortsAccessibilitySettings,
-} from '@/services/no-shorts';
+  formatReminderTime,
+  parseReminderTime,
+  requestNotificationPermissions,
+} from '@/services/notifications';
 import { pickProfileImageFromGallery } from '@/services/profile-image';
 import { addDays, isHabitScheduledOnFrequency, parseLocalDate } from '@/utils/date';
 
 const CUTOFF_HOURS = [0, 1, 2, 3, 4];
+const SALUTATIONS: { id: Salutation; label: string }[] = [
+  { id: '', label: 'None' },
+  { id: 'Mr.', label: 'Mr.' },
+  { id: 'Ms.', label: 'Ms.' },
+];
+
+let DateTimePicker: any = null;
+if (Platform.OS !== 'web') {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    DateTimePicker = require('@react-native-community/datetimepicker').default;
+  } catch {
+    DateTimePicker = null;
+  }
+}
 
 export default function ProfileScreen() {
   const {
@@ -46,69 +74,63 @@ export default function ProfileScreen() {
     updateProfile,
     activeHabits,
     habits,
+    rewardClaims,
+    readyRewards,
+    focusSessions,
     effectiveTodayStr,
     storageBackend,
     restoreBackupData,
     resetAllData,
   } = useHabits();
   const theme = useTheme();
-  const scheme = useActiveColorScheme();
+  const router = useRouter();
+  const { showToast } = useToast();
 
   const [profileModalVisible, setProfileModalVisible] = useState(false);
   const [tempName, setTempName] = useState(settings.profile.name);
+  const [tempSalutation, setTempSalutation] = useState<Salutation>(settings.profile.salutation || '');
   const [tempAvatar, setTempAvatar] = useState(settings.profile.avatar);
 
   const [goalsModalVisible, setGoalsModalVisible] = useState(false);
   const [tempDailyGoal, setTempDailyGoal] = useState(String(settings.dailyGoalTarget));
   const [tempWeeklyObj, setTempWeeklyObj] = useState(String(settings.weeklyObjective));
 
+  const [editingTimeKind, setEditingTimeKind] = useState<'dailySummary' | 'streakAlerts' | null>(null);
+  const [tempNotifTime, setTempNotifTime] = useState('08:00 AM');
+  const [showTimePicker, setShowTimePicker] = useState(false);
+
+  const [rulesModalVisible, setRulesModalVisible] = useState(false);
+  const [vaultModalVisible, setVaultModalVisible] = useState(false);
   const [autoBackups, setAutoBackups] = useState<{ name: string; uri: string; date: string }[]>([]);
   const [accessibilityActive, setAccessibilityActive] = useState(false);
-  const [shortsBlockedCount, setShortsBlockedCount] = useState(0);
-  const [noShortsModalVisible, setNoShortsModalVisible] = useState(false);
-  const [allowanceInput, setAllowanceInput] = useState('10');
+  const [dndGranted, setDndGranted] = useState(false);
 
-  const refreshNoShortsStatus = useCallback(async () => {
-    if (!isNoShortsNativeSupported()) return;
-    const state = await getNoShortsState();
-    if (state) {
-      setAccessibilityActive(state.serviceEnabled);
-      setShortsBlockedCount(state.blockedCount);
-      if (
-        state.enabled !== settings.noShortsEnabled ||
-        state.allowanceLimit !== settings.shortsAllowanceLimit ||
-        state.watchedCount !== settings.shortsWatchedCount
-      ) {
-        await updateSettings({
-          noShortsEnabled: state.enabled,
-          shortsAllowanceLimit: state.allowanceLimit,
-          shortsWatchedCount: state.watchedCount,
-        });
-      }
-    } else {
-      const active = await isNoShortsAccessibilityActive();
-      setAccessibilityActive(active);
+  const refreshPermissions = useCallback(async () => {
+    if (isNoShortsNativeSupported() && !isRunningInExpoGo()) {
+      setAccessibilityActive(await isNoShortsAccessibilityActive());
     }
-  }, [
-    settings.noShortsEnabled,
-    settings.shortsAllowanceLimit,
-    settings.shortsWatchedCount,
-    updateSettings,
-  ]);
+    if (isFocusDndNativeSupported() && !isRunningInExpoGo()) {
+      const dnd = await getFocusDndStatus();
+      setDndGranted(dnd.granted);
+    }
+  }, []);
 
   useEffect(() => {
     listAutoBackups().then(setAutoBackups).catch(() => {});
   }, [habits.length, settings.lastAutoBackupDate]);
 
   useEffect(() => {
-    refreshNoShortsStatus();
+    const timer = setTimeout(() => {
+      refreshPermissions();
+    }, 0);
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
-        refreshNoShortsStatus();
-      }
+      if (state === 'active') refreshPermissions();
     });
-    return () => sub.remove();
-  }, [refreshNoShortsStatus]);
+    return () => {
+      clearTimeout(timer);
+      sub.remove();
+    };
+  }, [refreshPermissions]);
 
   const bestStreak = useMemo(
     () => activeHabits.reduce((max, h) => Math.max(max, h.longestStreak), 0),
@@ -133,23 +155,34 @@ export default function ProfileScreen() {
     return total;
   }, [activeHabits, effectiveTodayStr]);
 
+  const handleGoBack = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/');
+    }
+  };
+
   const handlePickProfileImage = async () => {
     try {
       const savedUri = await pickProfileImageFromGallery(tempAvatar);
-      if (savedUri) {
-        setTempAvatar(savedUri);
-      }
+      if (savedUri) setTempAvatar(savedUri);
     } catch (error: any) {
-      notifyMessage('Gallery Error', error?.message || 'Unable to select image from gallery.');
+      showToast({
+        message: error?.message || 'Unable to select image from gallery.',
+        tone: 'danger',
+      });
     }
   };
 
   const handleSaveProfile = () => {
     updateProfile({
       name: tempName.trim(),
+      salutation: tempSalutation,
       avatar: tempAvatar.trim() || 'preset:spark',
     });
     setProfileModalVisible(false);
+    showToast({ message: 'Profile updated', tone: 'success' });
   };
 
   const handleSaveGoals = () => {
@@ -160,6 +193,7 @@ export default function ProfileScreen() {
       weeklyObjective: !Number.isNaN(weekly) && weekly >= 0 ? weekly : settings.weeklyObjective,
     });
     setGoalsModalVisible(false);
+    showToast({ message: 'Targets updated', tone: 'success' });
   };
 
   const handleToggleTheme = () => {
@@ -183,91 +217,42 @@ export default function ProfileScreen() {
     });
   };
 
-  const handleToggleNoShorts = async (nextValue: boolean) => {
-    // When already ON and user tries to turn OFF, open the Allowance / Turn-Off modal
-    if (!nextValue && settings.noShortsEnabled) {
-      setAllowanceInput(
-        settings.shortsAllowanceLimit > 0 ? String(settings.shortsAllowanceLimit) : '10'
-      );
-      setNoShortsModalVisible(true);
-      return;
-    }
-
-    await updateSettings({
-      noShortsEnabled: true,
-      shortsAllowanceLimit: 0,
-      shortsWatchedCount: 0,
-    });
-
-    if (Platform.OS !== 'android') {
-      notifyMessage(
-        'Android Feature',
-        'System-wide Shorts & Reels blocking uses Android Accessibility Service and is supported on Android builds.'
-      );
-      return;
-    }
-
-    if (!isNoShortsNativeSupported() || isRunningInExpoGo()) {
-      notifyMessage(
-        'Development Build Required',
-        'No Shorts preference is saved! To detect and auto-close YouTube Shorts / Instagram Reels inside other apps, run the Android Development Build (npx expo run:android) and enable Bitracker in Android Accessibility Settings.'
-      );
-      return;
-    }
-
-    const active = await isNoShortsAccessibilityActive();
-    setAccessibilityActive(active);
-    if (!active) {
-      Alert.alert(
-        'Enable Accessibility Permission',
-        'Bitracker needs Android Accessibility access solely on-device to detect YouTube Shorts, Instagram Reels, or TikTok and press Back automatically when No Shorts is ON.',
-        [
-          { text: 'Not Now', style: 'cancel' },
-          {
-            text: 'Open Settings',
-            onPress: () => {
-              openNoShortsAccessibilitySettings();
-            },
-          },
-        ]
-      );
-    }
+  const openTimeEditor = (kind: 'dailySummary' | 'streakAlerts') => {
+    setEditingTimeKind(kind);
+    setTempNotifTime(
+      kind === 'dailySummary'
+        ? settings.notifications.dailySummaryTime
+        : settings.notifications.streakAlertTime
+    );
+    setShowTimePicker(false);
   };
 
-  const handleConfirmAllowance = async () => {
-    const parsed = parseInt(allowanceInput, 10);
-    const limit = !Number.isNaN(parsed) && parsed > 0 ? Math.min(200, parsed) : 10;
+  const handleSaveNotifTime = async () => {
+    if (!editingTimeKind) return;
     await updateSettings({
-      noShortsEnabled: true,
-      shortsAllowanceLimit: limit,
-      shortsWatchedCount: 0,
+      notifications: {
+        ...settings.notifications,
+        ...(editingTimeKind === 'dailySummary'
+          ? { dailySummaryTime: tempNotifTime }
+          : { streakAlertTime: tempNotifTime }),
+      },
     });
-    setNoShortsModalVisible(false);
-  };
-
-  const handleTurnOffCompletely = async () => {
-    await updateSettings({
-      noShortsEnabled: false,
-      shortsAllowanceLimit: 0,
-      shortsWatchedCount: 0,
-    });
-    setNoShortsModalVisible(false);
-  };
-
-  const notifyMessage = (title: string, msg: string) => {
-    if (Platform.OS === 'web') {
-      alert(`${title}: ${msg}`);
-    } else {
-      Alert.alert(title, msg);
-    }
+    setEditingTimeKind(null);
+    showToast({ message: 'Notification schedule updated', tone: 'success' });
   };
 
   const handleExport = async (format: 'json' | 'csv') => {
     try {
-      const res = await exportBackupFile(habits, settings, format);
-      notifyMessage(res.success ? 'Export Complete' : 'Export Info', res.message);
+      const res = await exportBackupFile(
+        habits,
+        settings,
+        format,
+        rewardClaims,
+        focusSessions
+      );
+      showToast({ message: res.message, tone: res.success ? 'success' : 'warning' });
     } catch (error: any) {
-      notifyMessage('Export Failed', error?.message || 'Unable to export data.');
+      showToast({ message: error?.message || 'Export failed', tone: 'danger' });
     }
   };
 
@@ -275,10 +260,18 @@ export default function ProfileScreen() {
     try {
       const parsed = await pickAndParseBackupFile(effectiveTodayStr);
       if (!parsed) return;
-      await restoreBackupData(parsed.habits, parsed.settings);
-      notifyMessage('Backup Restored', `Restored ${parsed.habits.length} habits offline.`);
+      await restoreBackupData(
+        parsed.habits,
+        parsed.settings,
+        parsed.rewardClaims,
+        parsed.focusSessions
+      );
+      showToast({
+        message: `Restored ${parsed.habits.length} habits offline`,
+        tone: 'success',
+      });
     } catch (error: any) {
-      notifyMessage('Restore Failed', error?.message || 'Invalid backup file.');
+      showToast({ message: error?.message || 'Invalid backup file', tone: 'danger' });
     }
   };
 
@@ -286,10 +279,15 @@ export default function ProfileScreen() {
     const runRestore = async () => {
       try {
         const parsed = await restoreFromLocalUri(uri, effectiveTodayStr);
-        await restoreBackupData(parsed.habits, parsed.settings);
-        notifyMessage('Snapshot Restored', `Restored snapshot from ${date}.`);
+        await restoreBackupData(
+          parsed.habits,
+          parsed.settings,
+          parsed.rewardClaims,
+          parsed.focusSessions
+        );
+        showToast({ message: `Restored snapshot from ${date}`, tone: 'success' });
       } catch (error: any) {
-        notifyMessage('Restore Failed', error?.message || 'Could not read snapshot.');
+        showToast({ message: error?.message || 'Could not read snapshot', tone: 'danger' });
       }
     };
 
@@ -310,7 +308,7 @@ export default function ProfileScreen() {
   const handleResetAll = () => {
     const performReset = async () => {
       await resetAllData();
-      notifyMessage('Data Cleared', 'All local habits and logs have been erased.');
+      showToast({ message: 'All local habits and logs cleared', tone: 'info' });
     };
 
     if (Platform.OS === 'web') {
@@ -320,7 +318,7 @@ export default function ProfileScreen() {
     } else {
       Alert.alert(
         'Reset All Local Data',
-        'This will permanently delete all habits, history, and notes stored on this device.',
+        'This will permanently delete all habits, history, rewards, and notes stored on this device.',
         [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Erase Everything', style: 'destructive', onPress: performReset },
@@ -329,21 +327,78 @@ export default function ProfileScreen() {
     }
   };
 
-  const rowBg = scheme === 'dark' ? '#1c1d20' : '#f8f9fa';
+  const renderNavRow = (
+    title: string,
+    subtitle: string,
+    onPress: () => void,
+    rightText?: string,
+    icon?: keyof typeof Ionicons.glyphMap,
+    iconColor?: string
+  ) => (
+    <TouchableOpacity activeOpacity={0.75} onPress={onPress} style={styles.rowItem}>
+      {icon ? (
+        <View style={[styles.rowIcon, { backgroundColor: (iconColor || theme.textPrimary) + '14' }]}>
+          <Ionicons name={icon} size={17} color={iconColor || theme.textPrimary} />
+        </View>
+      ) : null}
+      <View style={{ flex: 1 }}>
+        <Text style={[Typography.cardTitle, { fontSize: 15, color: theme.textPrimary }]}>
+          {title}
+        </Text>
+        <Text style={[Typography.micro, { color: theme.textSecondary }]} numberOfLines={2}>
+          {subtitle}
+        </Text>
+      </View>
+      {rightText ? (
+        <Text style={[Typography.micro, { color: theme.textSecondary }]}>{rightText}</Text>
+      ) : null}
+      <Ionicons name="chevron-forward" size={16} color={theme.textSecondary} />
+    </TouchableOpacity>
+  );
+
+  const displayFullName = settings.profile.name.trim()
+    ? settings.profile.salutation
+      ? `${settings.profile.salutation} ${settings.profile.name.trim()}`
+      : settings.profile.name.trim()
+    : 'Your Profile';
 
   return (
-    <ThemedView style={styles.container}>
+    <View style={[styles.container, { backgroundColor: theme.canvas }]}>
       <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+        {/* Header */}
+        <View style={styles.topBar}>
+          <TouchableOpacity
+            onPress={handleGoBack}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+            style={[styles.backBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
+          >
+            <Ionicons name="chevron-back" size={20} color={theme.textPrimary} />
+          </TouchableOpacity>
+          <View style={{ flex: 1 }}>
+            <Text style={[Typography.sectionTitle, { color: theme.textPrimary }]}>
+              Profile & Settings
+            </Text>
+            <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+              100% on-device ({storageBackend === 'sqlite' ? 'SQLite' : 'Local Store'})
+            </Text>
+          </View>
+        </View>
+
         <ScrollView
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: BottomTabInset + Spacing.xl },
+          ]}
         >
-          {/* Profile Card */}
-          <ThemedView type="backgroundElement" style={styles.profileCard}>
-            <View style={styles.profileMainRow}>
+          {/* 1. Identity & Salutation */}
+          <AppCard style={styles.groupCard}>
+            <View style={styles.profileRow}>
               <TouchableOpacity
                 onPress={() => {
                   setTempName(settings.profile.name);
+                  setTempSalutation(settings.profile.salutation || '');
                   setTempAvatar(settings.profile.avatar);
                   setProfileModalVisible(true);
                 }}
@@ -351,666 +406,642 @@ export default function ProfileScreen() {
                 <AvatarBadge
                   avatar={settings.profile.avatar}
                   name={settings.profile.name}
-                  size={64}
+                  size={60}
                 />
               </TouchableOpacity>
 
-              <View style={styles.profileMeta}>
-                <View style={styles.nameHeaderRow}>
-                  <ThemedText style={styles.profileName}>
-                    {settings.profile.name.trim() || 'Your Profile'}
-                  </ThemedText>
-                  <TouchableOpacity
-                    onPress={() => {
-                      setTempName(settings.profile.name);
-                      setTempAvatar(settings.profile.avatar);
-                      setProfileModalVisible(true);
-                    }}
-                  >
-                    <Ionicons name="create-outline" color={theme.text} size={20} />
-                  </TouchableOpacity>
-                </View>
-                <ThemedText themeColor="textSecondary" style={styles.memberSince}>
-                  100% On-Device ({storageBackend === 'sqlite' ? 'SQLite' : 'Local Store'}) • Since {settings.profile.memberSince}
-                </ThemedText>
+              <View style={{ flex: 1 }}>
+                <Text style={[Typography.sectionTitle, { color: theme.textPrimary }]}>
+                  {displayFullName}
+                </Text>
+                <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                  Since {settings.profile.memberSince} · Zero cloud sync
+                </Text>
+              </View>
+
+              <AppButton
+                label="Edit"
+                variant="secondary"
+                compact
+                onPress={() => {
+                  setTempName(settings.profile.name);
+                  setTempSalutation(settings.profile.salutation || '');
+                  setTempAvatar(settings.profile.avatar);
+                  setProfileModalVisible(true);
+                }}
+              />
+            </View>
+
+            <View style={styles.quickMetrics}>
+              <View style={[styles.quickCol, { backgroundColor: theme.subtle }]}>
+                <Text style={[Typography.micro, { color: theme.textSecondary }]}>Active Habits</Text>
+                <Text style={[Typography.sectionTitle, Typography.tabular, { color: theme.textPrimary }]}>
+                  {activeHabits.length}
+                </Text>
+              </View>
+              <View style={[styles.quickCol, { backgroundColor: theme.subtle }]}>
+                <Text style={[Typography.micro, { color: theme.textSecondary }]}>Best Streak</Text>
+                <Text style={[Typography.sectionTitle, Typography.tabular, { color: theme.textPrimary }]}>
+                  {bestStreak}
+                </Text>
+              </View>
+              <View style={[styles.quickCol, { backgroundColor: theme.subtle }]}>
+                <Text style={[Typography.micro, { color: theme.textSecondary }]}>Rewards Ready</Text>
+                <Text style={[Typography.sectionTitle, Typography.tabular, { color: theme.reward }]}>
+                  {readyRewards.length}
+                </Text>
               </View>
             </View>
+          </AppCard>
 
-            <View style={styles.quickStatsGrid}>
-              <ThemedView type="backgroundSelected" style={styles.quickStatCol}>
-                <ThemedText themeColor="textSecondary" style={styles.quickStatLabel}>
-                  ACTIVE HABITS
-                </ThemedText>
-                <ThemedText style={styles.quickStatValue}>{activeHabits.length}</ThemedText>
-              </ThemedView>
-
-              <ThemedView type="backgroundSelected" style={styles.quickStatCol}>
-                <ThemedText themeColor="textSecondary" style={styles.quickStatLabel}>
-                  ALL-TIME BEST
-                </ThemedText>
-                <ThemedText style={styles.quickStatValue}>{bestStreak}</ThemedText>
-              </ThemedView>
-            </View>
-          </ThemedView>
-
-          {/* Goals */}
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Ionicons name="flag-outline" color={theme.text} size={17} />
-              <View style={{ marginLeft: Spacing.two }}>
-                <ThemedText style={styles.sectionTitle}>Targets</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.sectionSubTitle}>
-                  Personal daily & weekly goals
-                </ThemedText>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              onPress={() => {
+          {/* 2. Targets & Rewards */}
+          <Text style={[Typography.meta, styles.sectionLabel, { color: theme.textSecondary }]}>
+            Targets & Rewards
+          </Text>
+          <AppCard padding={0} style={styles.groupedList}>
+            {renderNavRow(
+              'Daily & Weekly Targets',
+              `${settings.dailyGoalTarget > 0 ? `${settings.dailyGoalTarget}/day` : `Auto (${scheduledTodayCount}/day)`} · ${settings.weeklyObjective > 0 ? `${settings.weeklyObjective}/week` : `Auto (${scheduledWeekCount}/week)`}`,
+              () => {
                 setTempDailyGoal(String(settings.dailyGoalTarget));
                 setTempWeeklyObj(String(settings.weeklyObjective));
                 setGoalsModalVisible(true);
-              }}
-              style={[styles.optionRow, { backgroundColor: rowBg }]}
-            >
-              <View style={styles.optionInfo}>
-                <ThemedText style={styles.optionLabel}>Daily & weekly targets</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  {settings.dailyGoalTarget > 0
-                    ? `${settings.dailyGoalTarget}/day`
-                    : `Auto (${scheduledTodayCount}/day)`}{' '}
-                  •{' '}
-                  {settings.weeklyObjective > 0
-                    ? `${settings.weeklyObjective}/week`
-                    : `Auto (${scheduledWeekCount}/week)`}
-                </ThemedText>
-              </View>
-              <Ionicons name="chevron-forward" color={theme.textSecondary} size={16} />
-            </TouchableOpacity>
-          </View>
+              },
+              undefined,
+              'flag-outline',
+              theme.primary
+            )}
+            <View style={[styles.divider, { backgroundColor: theme.border }]} />
+            {renderNavRow(
+              'Treat Vault & Daily Sweep',
+              `${readyRewards.length} ready to claim`,
+              () => setVaultModalVisible(true),
+              undefined,
+              'gift-outline',
+              theme.reward
+            )}
+          </AppCard>
 
-          {/* Notifications */}
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Ionicons name="notifications-outline" color={theme.text} size={17} />
-              <View style={{ marginLeft: Spacing.two }}>
-                <ThemedText style={styles.sectionTitle}>Actionable Notifications</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.sectionSubTitle}>
-                  Mark Done, Skip, or Snooze from lock screen
-                </ThemedText>
-              </View>
-            </View>
-
-            <View style={[styles.optionRow, { backgroundColor: rowBg }]}>
-              <View style={styles.optionInfo}>
-                <ThemedText style={styles.optionLabel}>Habit reminders</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  Per-habit local scheduled alerts
-                </ThemedText>
+          {/* 3. Notifications & Reminders */}
+          <Text style={[Typography.meta, styles.sectionLabel, { color: theme.textSecondary }]}>
+            Actionable Notifications
+          </Text>
+          <AppCard padding={0} style={styles.groupedList}>
+            <View style={styles.rowItem}>
+              <View style={{ flex: 1 }}>
+                <Text style={[Typography.cardTitle, { fontSize: 15, color: theme.textPrimary }]}>
+                  Habit reminders
+                </Text>
+                <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                  Supports Mark Done, Skip Today & Snooze 1h
+                </Text>
               </View>
               <Switch
                 value={settings.notifications.reminders}
                 onValueChange={() => handleToggleNotifications('reminders')}
-                trackColor={{ false: '#cbd5e1', true: '#10b981' }}
+                trackColor={{ false: theme.border, true: theme.primary }}
               />
             </View>
 
-            <View style={[styles.optionRow, { backgroundColor: rowBg }]}>
-              <View style={styles.optionInfo}>
-                <ThemedText style={styles.optionLabel}>Morning briefing</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  Daily count at {settings.notifications.dailySummaryTime}
-                </ThemedText>
-              </View>
+            <View style={[styles.divider, { backgroundColor: theme.border }]} />
+            <View style={styles.rowItem}>
+              <TouchableOpacity
+                onPress={() => openTimeEditor('dailySummary')}
+                style={{ flex: 1 }}
+              >
+                <Text style={[Typography.cardTitle, { fontSize: 15, color: theme.textPrimary }]}>
+                  Morning Briefing
+                </Text>
+                <Text style={[Typography.micro, { color: theme.focus }]}>
+                  {settings.notifications.dailySummaryTime} · Tap to change time
+                </Text>
+              </TouchableOpacity>
               <Switch
                 value={settings.notifications.dailySummary}
                 onValueChange={() => handleToggleNotifications('dailySummary')}
-                trackColor={{ false: '#cbd5e1', true: '#10b981' }}
+                trackColor={{ false: theme.border, true: theme.primary }}
               />
             </View>
 
-            <View style={[styles.optionRow, { backgroundColor: rowBg }]}>
-              <View style={styles.optionInfo}>
-                <ThemedText style={styles.optionLabel}>Streak saver alert</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  Evening nudge at {settings.notifications.streakAlertTime} if incomplete
-                </ThemedText>
-              </View>
+            <View style={[styles.divider, { backgroundColor: theme.border }]} />
+            <View style={styles.rowItem}>
+              <TouchableOpacity
+                onPress={() => openTimeEditor('streakAlerts')}
+                style={{ flex: 1 }}
+              >
+                <Text style={[Typography.cardTitle, { fontSize: 15, color: theme.textPrimary }]}>
+                  Streak Saver Alert
+                </Text>
+                <Text style={[Typography.micro, { color: theme.focus }]}>
+                  {settings.notifications.streakAlertTime} · Tap to change time
+                </Text>
+              </TouchableOpacity>
               <Switch
                 value={settings.notifications.streakAlerts}
                 onValueChange={() => handleToggleNotifications('streakAlerts')}
-                trackColor={{ false: '#cbd5e1', true: '#10b981' }}
-              />
-            </View>
-          </View>
-
-          {/* Productivity & Privacy */}
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Ionicons name="options-outline" color={theme.text} size={17} />
-              <View style={{ marginLeft: Spacing.two }}>
-                <ThemedText style={styles.sectionTitle}>Experience & Privacy</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.sectionSubTitle}>
-                  Tailored for night owls & device privacy
-                </ThemedText>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              onPress={handleToggleTheme}
-              style={[styles.optionRow, { backgroundColor: rowBg }]}
-            >
-              <View style={styles.optionInfo}>
-                <ThemedText style={styles.optionLabel}>Theme</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  {settings.theme === 'light'
-                    ? 'Light mode'
-                    : settings.theme === 'dark'
-                      ? 'Dark mode'
-                      : 'System default'}
-                </ThemedText>
-              </View>
-              <Ionicons name="chevron-forward" color={theme.textSecondary} size={16} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={handleCycleCutoff}
-              style={[styles.optionRow, { backgroundColor: rowBg }]}
-            >
-              <View style={styles.optionInfo}>
-                <ThemedText style={styles.optionLabel}>Night-Owl Day Cutoff</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  {settings.dayCutoffHour === 0
-                    ? 'Midnight (12:00 AM)'
-                    : `Logs before ${settings.dayCutoffHour}:00 AM count toward yesterday`}
-                </ThemedText>
-              </View>
-              <Ionicons name="chevron-forward" color={theme.textSecondary} size={16} />
-            </TouchableOpacity>
-
-            <View style={[styles.optionRow, { backgroundColor: rowBg }]}>
-              <View style={styles.optionInfo}>
-                <ThemedText style={styles.optionLabel}>Haptic Feedback</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  Tactile vibration on completions
-                </ThemedText>
-              </View>
-              <Switch
-                value={settings.hapticsEnabled}
-                onValueChange={(v) => updateSettings({ hapticsEnabled: v })}
-                trackColor={{ false: '#cbd5e1', true: '#10b981' }}
+                trackColor={{ false: theme.border, true: theme.primary }}
               />
             </View>
 
             {Platform.OS !== 'web' && (
-              <View style={[styles.optionRow, { backgroundColor: rowBg }]}>
-                <View style={styles.optionInfo}>
-                  <ThemedText style={styles.optionLabel}>Biometric / Device Lock</ThemedText>
-                  <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                    Require Face ID / Fingerprint on open
-                  </ThemedText>
-                </View>
-                <Switch
-                  value={settings.biometricLockEnabled}
-                  onValueChange={(v) => updateSettings({ biometricLockEnabled: v })}
-                  trackColor={{ false: '#cbd5e1', true: '#10b981' }}
-                />
-              </View>
+              <>
+                <View style={[styles.divider, { backgroundColor: theme.border }]} />
+                {renderNavRow(
+                  'Check Notification Permission',
+                  'Verify Android/iOS notification access',
+                  async () => {
+                    const ok = await requestNotificationPermissions();
+                    showToast({
+                      message: ok
+                        ? 'Notifications permission is active'
+                        : 'Enable notifications in Phone Settings',
+                      tone: ok ? 'success' : 'warning',
+                    });
+                  },
+                  undefined,
+                  'notifications-outline',
+                  theme.focus
+                )}
+              </>
             )}
-          </View>
+          </AppCard>
 
-          {/* Digital Detox: No Shorts / Reels Blocker */}
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Ionicons name="ban-outline" color="#f43f5e" size={17} />
-              <View style={{ marginLeft: Spacing.two }}>
-                <ThemedText style={styles.sectionTitle}>Digital Detox</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.sectionSubTitle}>
-                  Auto-exit Shorts, Reels & short-form feeds
-                </ThemedText>
-              </View>
-            </View>
+          {/* 4. Focus & Digital Detox */}
+          <Text style={[Typography.meta, styles.sectionLabel, { color: theme.textSecondary }]}>
+            Focus & Digital Detox
+          </Text>
+          <AppCard padding={0} style={styles.groupedList}>
+            {renderNavRow(
+              'Open Focus & Detox Hub',
+              `Accessibility: ${accessibilityActive ? 'Active' : 'Setup needed'} · DND: ${dndGranted ? 'Granted' : 'Optional'}`,
+              () => router.navigate('/focus' as any),
+              settings.noShortsEnabled ? 'Shield On' : 'Shield Off',
+              'shield-checkmark-outline',
+              theme.detox
+            )}
+            <View style={[styles.divider, { backgroundColor: theme.border }]} />
+            {renderNavRow(
+              'Friction Guard Rules',
+              `${settings.interventionRules.filter((r) => r.enabled).length} active rules & check-ins`,
+              () => setRulesModalVisible(true),
+              undefined,
+              'hand-left-outline',
+              theme.detox
+            )}
+          </AppCard>
 
-            <View style={[styles.optionRow, { backgroundColor: rowBg }]}>
-              <View style={styles.optionInfo}>
-                <ThemedText style={styles.optionLabel}>No Shorts & Reels</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  {settings.noShortsEnabled && settings.shortsAllowanceLimit > 0
-                    ? `Allowance: ${settings.shortsWatchedCount} / ${settings.shortsAllowanceLimit} watched • Auto-blocks after ${settings.shortsAllowanceLimit}`
-                    : !isNoShortsNativeSupported()
-                      ? 'Saved locally • Needs Android Dev Build to enforce'
-                      : accessibilityActive
-                        ? settings.noShortsEnabled
-                          ? `Strict block active • ${shortsBlockedCount} reels/shorts blocked`
-                          : 'Off • Toggle on to block Shorts & Reels'
-                        : 'Permission needed • Enable Accessibility service'}
-                </ThemedText>
+          {/* 5. Experience & Privacy */}
+          <Text style={[Typography.meta, styles.sectionLabel, { color: theme.textSecondary }]}>
+            Experience & Privacy
+          </Text>
+          <AppCard padding={0} style={styles.groupedList}>
+            {renderNavRow(
+              'Theme',
+              settings.theme === 'light'
+                ? 'Light mode'
+                : settings.theme === 'dark'
+                  ? 'Dark mode'
+                  : 'System default',
+              handleToggleTheme,
+              undefined,
+              'contrast-outline',
+              theme.textPrimary
+            )}
+            <View style={[styles.divider, { backgroundColor: theme.border }]} />
+            {renderNavRow(
+              'Night-Owl Day Cutoff',
+              settings.dayCutoffHour === 0
+                ? 'Midnight (12:00 AM)'
+                : `Logs before ${settings.dayCutoffHour}:00 AM count toward yesterday`,
+              handleCycleCutoff,
+              undefined,
+              'moon-outline',
+              theme.focus
+            )}
+            <View style={[styles.divider, { backgroundColor: theme.border }]} />
+            <View style={styles.rowItem}>
+              <View style={{ flex: 1 }}>
+                <Text style={[Typography.cardTitle, { fontSize: 15, color: theme.textPrimary }]}>
+                  Haptic Feedback
+                </Text>
+                <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                  Tactile vibration on completions & rewards
+                </Text>
               </View>
               <Switch
-                value={settings.noShortsEnabled}
-                onValueChange={handleToggleNoShorts}
-                trackColor={{ false: '#cbd5e1', true: '#f43f5e' }}
+                value={settings.hapticsEnabled}
+                onValueChange={(hapticsEnabled) => updateSettings({ hapticsEnabled })}
+                trackColor={{ false: theme.border, true: theme.primary }}
               />
             </View>
-
-            {isNoShortsNativeSupported() && !accessibilityActive && (
-              <TouchableOpacity
-                onPress={() => openNoShortsAccessibilitySettings()}
-                style={[styles.optionRow, { backgroundColor: rowBg }]}
-              >
-                <View style={styles.optionInfo}>
-                  <ThemedText style={[styles.optionLabel, { color: '#f43f5e' }]}>
-                    Grant Android Accessibility Permission
-                  </ThemedText>
-                  <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                    Required so Bitracker can detect Shorts/Reels & press Back
-                  </ThemedText>
+            {Platform.OS !== 'web' && (
+              <>
+                <View style={[styles.divider, { backgroundColor: theme.border }]} />
+                <View style={styles.rowItem}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[Typography.cardTitle, { fontSize: 15, color: theme.textPrimary }]}>
+                      Biometric / Device Lock
+                    </Text>
+                    <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                      Require Face ID / Fingerprint on launch
+                    </Text>
+                  </View>
+                  <Switch
+                    value={settings.biometricLockEnabled}
+                    onValueChange={(biometricLockEnabled) =>
+                      updateSettings({ biometricLockEnabled })
+                    }
+                    trackColor={{ false: theme.border, true: theme.primary }}
+                  />
                 </View>
-                <Ionicons name="open-outline" color="#f43f5e" size={18} />
-              </TouchableOpacity>
+              </>
             )}
-          </View>
+          </AppCard>
 
-          {/* Local Backup & Portability */}
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Ionicons name="shield-checkmark-outline" color={theme.text} size={17} />
-              <View style={{ marginLeft: Spacing.two }}>
-                <ThemedText style={styles.sectionTitle}>Offline Backup & Data</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.sectionSubTitle}>
-                  Zero cloud servers — you own your files
-                </ThemedText>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              onPress={() => handleExport('json')}
-              style={[styles.optionRow, { backgroundColor: rowBg }]}
-            >
-              <View style={styles.optionInfo}>
-                <ThemedText style={styles.optionLabel}>Export Full Backup (JSON)</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  Save all habits, logs, notes & settings
-                </ThemedText>
-              </View>
-              <Ionicons name="download-outline" color="#10b981" size={18} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={() => handleExport('csv')}
-              style={[styles.optionRow, { backgroundColor: rowBg }]}
-            >
-              <View style={styles.optionInfo}>
-                <ThemedText style={styles.optionLabel}>Export Spreadsheet (CSV)</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  Open completion logs in Excel / Sheets
-                </ThemedText>
-              </View>
-              <Ionicons name="document-text-outline" color="#0ea5e9" size={18} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={handleImportFile}
-              style={[styles.optionRow, { backgroundColor: rowBg }]}
-            >
-              <View style={styles.optionInfo}>
-                <ThemedText style={styles.optionLabel}>Restore from Backup File</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  Pick a saved bitracker .json backup
-                </ThemedText>
-              </View>
-              <Ionicons name="push-outline" color={theme.text} size={18} />
-            </TouchableOpacity>
+          {/* 6. Offline Data & Backups */}
+          <Text style={[Typography.meta, styles.sectionLabel, { color: theme.textSecondary }]}>
+            Offline Data & Backups
+          </Text>
+          <AppCard padding={0} style={styles.groupedList}>
+            {renderNavRow(
+              'Export Full Backup (JSON)',
+              'Saves habits, logs, rewards, focus sessions & settings',
+              () => handleExport('json'),
+              undefined,
+              'download-outline',
+              theme.primary
+            )}
+            <View style={[styles.divider, { backgroundColor: theme.border }]} />
+            {renderNavRow(
+              'Export Spreadsheet (CSV)',
+              'Open completion history in Excel or Sheets',
+              () => handleExport('csv'),
+              undefined,
+              'document-text-outline',
+              theme.focus
+            )}
+            <View style={[styles.divider, { backgroundColor: theme.border }]} />
+            {renderNavRow(
+              'Restore from Backup File',
+              'Supports schema v2 & v3 Bitracker .json files',
+              handleImportFile,
+              undefined,
+              'push-outline',
+              theme.textPrimary
+            )}
 
             {autoBackups.length > 0 && (
-              <View style={[styles.autoBackupCard, { backgroundColor: rowBg }]}>
-                <ThemedText style={styles.optionLabel}>Daily Local Snapshots</ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  Tap a snapshot to restore automatically
-                </ThemedText>
-                <View style={styles.snapshotChipsRow}>
-                  {autoBackups.slice(0, 4).map((snap) => (
-                    <TouchableOpacity
-                      key={snap.name}
-                      onPress={() => handleRestoreSnapshot(snap.uri, snap.date)}
-                      style={[
-                        styles.snapshotChip,
-                        { backgroundColor: theme.backgroundSelected },
-                      ]}
-                    >
-                      <ThemedText style={styles.snapshotChipText}>{snap.date}</ThemedText>
-                    </TouchableOpacity>
-                  ))}
+              <>
+                <View style={[styles.divider, { backgroundColor: theme.border }]} />
+                <View style={styles.snapshotsBox}>
+                  <Text style={[Typography.cardTitle, { fontSize: 15, color: theme.textPrimary }]}>
+                    Daily Local Snapshots
+                  </Text>
+                  <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                    Automatic 7-day rolling snapshots on this device
+                  </Text>
+                  <View style={styles.snapshotChips}>
+                    {autoBackups.slice(0, 4).map((snap) => (
+                      <TouchableOpacity
+                        key={snap.name}
+                        onPress={() => handleRestoreSnapshot(snap.uri, snap.date)}
+                        style={[styles.snapChip, { backgroundColor: theme.subtle }]}
+                      >
+                        <Text style={[Typography.micro, Typography.tabular, { color: theme.textPrimary }]}>
+                          {snap.date}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
                 </View>
-              </View>
+              </>
             )}
+          </AppCard>
 
-            <TouchableOpacity
+          {/* Danger Zone */}
+          <AppCard
+            style={[
+              styles.dangerCard,
+              { backgroundColor: theme.dangerSoft, borderColor: theme.danger + '33' },
+            ]}
+          >
+            <StatusPill label="Danger Zone" tone="danger" style={{ alignSelf: 'flex-start' }} />
+            <Text style={[Typography.meta, { color: theme.textSecondary }]}>
+              Permanently erases all local habits, history, rewards, and settings from this device.
+            </Text>
+            <AppButton
+              label="Reset All Local Data"
+              variant="destructive"
               onPress={handleResetAll}
-              style={[
-                styles.optionRow,
-                styles.dangerRow,
-                { backgroundColor: scheme === 'dark' ? 'rgba(239,68,68,0.08)' : '#fff5f5' },
-              ]}
-            >
-              <View style={styles.optionInfo}>
-                <ThemedText style={[styles.optionLabel, { color: '#ef4444' }]}>
-                  Reset All Local Data
-                </ThemedText>
-                <ThemedText themeColor="textSecondary" style={styles.optionSubLabel}>
-                  Erase all habits and start fresh
-                </ThemedText>
-              </View>
-              <Ionicons name="trash-outline" color="#ef4444" size={18} />
-            </TouchableOpacity>
-          </View>
+            />
+          </AppCard>
         </ScrollView>
       </SafeAreaView>
 
-      {/* Edit Profile Modal */}
-      <Modal
+      {/* Edit Profile & Salutation Bottom Sheet */}
+      <AppBottomSheet
         visible={profileModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setProfileModalVisible(false)}
+        onClose={() => setProfileModalVisible(false)}
+        title="Identity & Salutation"
+        subtitle="Used locally for greetings & personal Friction Guard reminders"
+        footer={
+          <AppButton label="Save Profile" variant="primary" onPress={handleSaveProfile} />
+        }
       >
-        <View style={styles.modalOverlay}>
-          <ThemedView type="background" style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <ThemedText style={styles.modalTitle}>Edit Profile</ThemedText>
-              <TouchableOpacity onPress={() => setProfileModalVisible(false)}>
-                <Ionicons name="close-circle" color={theme.textSecondary} size={24} />
-              </TouchableOpacity>
+        <View style={{ gap: Spacing.base }}>
+          <View style={styles.avatarRow}>
+            <AvatarBadge avatar={tempAvatar} name={tempName || 'You'} size={68} />
+            <View style={{ flex: 1, gap: Spacing.xs }}>
+              <AppButton
+                label="Choose from Gallery"
+                variant="secondary"
+                compact
+                icon={<Ionicons name="images-outline" size={16} color={theme.textPrimary} />}
+                onPress={handlePickProfileImage}
+              />
+              {!tempAvatar.startsWith('preset:') && (
+                <TouchableOpacity onPress={() => setTempAvatar('preset:spark')}>
+                  <Text style={[Typography.micro, { color: theme.detox }]}>
+                    Use offline preset instead
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
+          </View>
 
-            <View style={styles.modalBody}>
-              <View style={styles.profilePreviewRow}>
-                <AvatarBadge avatar={tempAvatar} name={tempName || 'You'} size={72} />
-                <View style={styles.galleryActionsCol}>
+          <AppInput
+            label="Display Name"
+            placeholder="Your name"
+            value={tempName}
+            onChangeText={setTempName}
+          />
+
+          <View style={{ gap: Spacing.xs }}>
+            <Text style={[Typography.meta, { color: theme.textPrimary }]}>
+              Preferred Salutation (optional)
+            </Text>
+            <View style={styles.salutationRow}>
+              {SALUTATIONS.map((item) => {
+                const active = tempSalutation === item.id;
+                return (
                   <TouchableOpacity
-                    onPress={handlePickProfileImage}
-                    style={[styles.galleryBtn, { backgroundColor: theme.backgroundElement }]}
+                    key={item.label}
+                    onPress={() => setTempSalutation(item.id)}
+                    style={[
+                      styles.salChip,
+                      {
+                        backgroundColor: active ? theme.textPrimary : theme.subtle,
+                      },
+                    ]}
                   >
-                    <Ionicons name="images-outline" size={16} color={theme.text} />
-                    <ThemedText style={styles.galleryBtnText}>Choose from Gallery</ThemedText>
-                  </TouchableOpacity>
-                  {!tempAvatar.startsWith('preset:') && (
-                    <TouchableOpacity
-                      onPress={() => setTempAvatar('preset:spark')}
-                      style={styles.removePhotoBtn}
-                    >
-                      <ThemedText style={styles.removePhotoText}>Use preset avatar instead</ThemedText>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              </View>
-
-              <View style={styles.modalInputWrapper}>
-                <ThemedText style={styles.modalInputLabel}>Display Name</ThemedText>
-                <TextInput
-                  style={[
-                    styles.modalTextInput,
-                    { color: theme.text, borderColor: theme.backgroundSelected },
-                  ]}
-                  value={tempName}
-                  onChangeText={setTempName}
-                />
-              </View>
-
-              <View style={styles.modalInputWrapper}>
-                <ThemedText style={styles.modalInputLabel}>Offline Avatar</ThemedText>
-                <View style={styles.avatarGrid}>
-                  {LOCAL_AVATAR_PRESETS.map((preset) => {
-                    const selected = tempAvatar === preset.id;
-                    return (
-                      <TouchableOpacity
-                        key={preset.id}
-                        onPress={() => setTempAvatar(preset.id)}
-                        style={[
-                          styles.avatarChoice,
-                          selected && { borderColor: preset.bgColor, borderWidth: 2 },
-                        ]}
-                      >
-                        <AvatarBadge avatar={preset.id} size={42} />
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              </View>
-
-              <TouchableOpacity
-                style={[styles.saveBtn, { backgroundColor: theme.text }]}
-                onPress={handleSaveProfile}
-              >
-                <ThemedText style={[styles.saveBtnText, { color: theme.background }]}>
-                  Save Profile
-                </ThemedText>
-              </TouchableOpacity>
-            </View>
-          </ThemedView>
-        </View>
-      </Modal>
-
-      {/* Edit Goals Modal */}
-      <Modal
-        visible={goalsModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setGoalsModalVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <ThemedView type="background" style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <ThemedText style={styles.modalTitle}>Edit Targets</ThemedText>
-              <TouchableOpacity onPress={() => setGoalsModalVisible(false)}>
-                <Ionicons name="close-circle" color={theme.textSecondary} size={24} />
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.modalBody}>
-              <View style={styles.modalInputWrapper}>
-                <ThemedText style={styles.modalInputLabel}>Daily Goal (habits/day)</ThemedText>
-                <TextInput
-                  style={[
-                    styles.modalTextInput,
-                    { color: theme.text, borderColor: theme.backgroundSelected },
-                  ]}
-                  keyboardType="number-pad"
-                  value={tempDailyGoal}
-                  onChangeText={setTempDailyGoal}
-                />
-              </View>
-
-              <View style={styles.modalInputWrapper}>
-                <ThemedText style={styles.modalInputLabel}>
-                  Weekly Objective (completions/week)
-                </ThemedText>
-                <TextInput
-                  style={[
-                    styles.modalTextInput,
-                    { color: theme.text, borderColor: theme.backgroundSelected },
-                  ]}
-                  keyboardType="number-pad"
-                  value={tempWeeklyObj}
-                  onChangeText={setTempWeeklyObj}
-                />
-              </View>
-
-              <TouchableOpacity
-                style={[styles.saveBtn, { backgroundColor: theme.text }]}
-                onPress={handleSaveGoals}
-              >
-                <ThemedText style={[styles.saveBtnText, { color: theme.background }]}>
-                  Save Targets
-                </ThemedText>
-              </TouchableOpacity>
-            </View>
-          </ThemedView>
-        </View>
-      </Modal>
-
-      {/* No Shorts Turn-Off / Allowance Modal */}
-      <Modal
-        visible={noShortsModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setNoShortsModalVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <ThemedView type="background" style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <ThemedText style={styles.modalTitle}>No Shorts Is Active</ThemedText>
-              <TouchableOpacity onPress={() => setNoShortsModalVisible(false)}>
-                <Ionicons name="close-circle" color={theme.textSecondary} size={24} />
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.modalBody}>
-              <ThemedText themeColor="textSecondary" style={styles.allowanceSubtitle}>
-                How many Shorts or Reels do you want to watch before blocking automatically turns back on?
-              </ThemedText>
-
-              <View style={styles.presetChipsRow}>
-                {[5, 10, 15, 20, 30].map((num) => {
-                  const selected = allowanceInput === String(num);
-                  return (
-                    <TouchableOpacity
-                      key={num}
-                      onPress={() => setAllowanceInput(String(num))}
+                    <Text
                       style={[
-                        styles.allowanceChip,
-                        {
-                          backgroundColor: selected ? '#f43f5e' : theme.backgroundElement,
-                        },
+                        Typography.meta,
+                        { color: active ? theme.canvas : theme.textSecondary },
                       ]}
                     >
-                      <ThemedText
-                        style={[
-                          styles.allowanceChipText,
-                          selected && { color: '#ffffff' },
-                        ]}
-                      >
-                        {num}
-                      </ThemedText>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              <View style={styles.modalInputWrapper}>
-                <ThemedText style={styles.modalInputLabel}>Custom Shorts Limit</ThemedText>
-                <TextInput
-                  style={[
-                    styles.modalTextInput,
-                    { color: theme.text, borderColor: theme.backgroundSelected },
-                  ]}
-                  keyboardType="number-pad"
-                  value={allowanceInput}
-                  onChangeText={setAllowanceInput}
-                  placeholder="Enter count (e.g. 10 or 20)"
-                  placeholderTextColor={theme.textSecondary}
-                />
-              </View>
-
-              <TouchableOpacity
-                style={[styles.saveBtn, { backgroundColor: '#10b981' }]}
-                onPress={handleConfirmAllowance}
-              >
-                <ThemedText style={[styles.saveBtnText, { color: '#ffffff' }]}>
-                  Allow {parseInt(allowanceInput, 10) > 0 ? parseInt(allowanceInput, 10) : 10} Shorts & Auto Re-arm
-                </ThemedText>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.saveBtn,
-                  {
-                    backgroundColor: scheme === 'dark' ? 'rgba(239,68,68,0.16)' : '#fee2e2',
-                    marginTop: 0,
-                  },
-                ]}
-                onPress={handleTurnOffCompletely}
-              >
-                <ThemedText style={[styles.saveBtnText, { color: '#ef4444' }]}>
-                  Turn Off Completely
-                </ThemedText>
-              </TouchableOpacity>
+                      {item.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
-          </ThemedView>
+          </View>
+
+          <View style={{ gap: Spacing.xs }}>
+            <Text style={[Typography.meta, { color: theme.textPrimary }]}>Offline Avatar</Text>
+            <View style={styles.avatarPresets}>
+              {LOCAL_AVATAR_PRESETS.map((preset) => {
+                const selected = tempAvatar === preset.id;
+                return (
+                  <TouchableOpacity
+                    key={preset.id}
+                    onPress={() => setTempAvatar(preset.id)}
+                    style={[
+                      styles.avatarChoice,
+                      selected && { borderColor: preset.bgColor, borderWidth: 2 },
+                    ]}
+                  >
+                    <AvatarBadge avatar={preset.id} size={42} />
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
         </View>
-      </Modal>
-    </ThemedView>
+      </AppBottomSheet>
+
+      {/* Targets Sheet */}
+      <AppBottomSheet
+        visible={goalsModalVisible}
+        onClose={() => setGoalsModalVisible(false)}
+        title="Daily & Weekly Targets"
+        subtitle="Displayed on Today and Stats (0 = auto-match scheduled habits)"
+        footer={
+          <AppButton label="Save Targets" variant="primary" onPress={handleSaveGoals} />
+        }
+      >
+        <View style={{ gap: Spacing.base }}>
+          <AppInput
+            label="Daily Goal (habits/day)"
+            keyboardType="number-pad"
+            value={tempDailyGoal}
+            onChangeText={setTempDailyGoal}
+          />
+          <AppInput
+            label="Weekly Objective (completions/week)"
+            keyboardType="number-pad"
+            value={tempWeeklyObj}
+            onChangeText={setTempWeeklyObj}
+          />
+        </View>
+      </AppBottomSheet>
+
+      {/* Editable Morning / Streak Alert Time Sheet */}
+      <AppBottomSheet
+        visible={Boolean(editingTimeKind)}
+        onClose={() => setEditingTimeKind(null)}
+        title={
+          editingTimeKind === 'dailySummary'
+            ? 'Morning Briefing Time'
+            : 'Streak Saver Alert Time'
+        }
+        footer={
+          <AppButton label="Save Time" variant="primary" onPress={handleSaveNotifTime} />
+        }
+      >
+        <View style={{ gap: Spacing.base }}>
+          <View style={styles.timeRow}>
+            <AppInput
+              label="Time (e.g. 08:00 AM)"
+              value={tempNotifTime}
+              onChangeText={setTempNotifTime}
+              containerStyle={{ flex: 1 }}
+            />
+            {DateTimePicker && (
+              <AppButton
+                label="Pick"
+                variant="secondary"
+                compact
+                onPress={() => setShowTimePicker((v) => !v)}
+              />
+            )}
+          </View>
+          {showTimePicker && DateTimePicker && (() => {
+            const { hour, minute } = parseReminderTime(tempNotifTime);
+            const dt = new Date();
+            dt.setHours(hour, minute, 0, 0);
+            return (
+              <DateTimePicker
+                value={dt}
+                mode="time"
+                is24Hour={false}
+                onChange={(_e: any, selected?: Date) => {
+                  if (Platform.OS === 'android') setShowTimePicker(false);
+                  if (selected) {
+                    setTempNotifTime(
+                      formatReminderTime(selected.getHours(), selected.getMinutes())
+                    );
+                  }
+                }}
+              />
+            );
+          })()}
+        </View>
+      </AppBottomSheet>
+
+      <GuardrailRulesModal
+        visible={rulesModalVisible}
+        onClose={() => setRulesModalVisible(false)}
+      />
+
+      <RewardVaultModal
+        visible={vaultModalVisible}
+        onClose={() => setVaultModalVisible(false)}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  safeArea: { flex: 1 },
-  scrollContent: {
-    paddingHorizontal: Spacing.four,
-    paddingTop: Spacing.three,
-    paddingBottom: BottomTabInset + Spacing.six,
+  safeArea: {
+    flex: 1,
+    width: '100%',
     maxWidth: MaxContentWidth,
     alignSelf: 'center',
-    width: '100%',
   },
-  profileCard: { borderRadius: 28, padding: Spacing.four, marginBottom: Spacing.four },
-  profileMainRow: { flexDirection: 'row', alignItems: 'center' },
-  profileMeta: { marginLeft: Spacing.three + 2, flex: 1 },
-  nameHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  profileName: { fontSize: 20, fontWeight: '800' },
-  memberSince: { fontSize: 11, marginTop: 3, fontWeight: '600' },
-  quickStatsGrid: { flexDirection: 'row', gap: Spacing.three, marginTop: Spacing.four },
-  quickStatCol: { flex: 1, paddingVertical: Spacing.three, paddingHorizontal: Spacing.four, borderRadius: 16, alignItems: 'center' },
-  quickStatLabel: { fontSize: 9, fontWeight: '700', letterSpacing: 0.5, marginBottom: 2 },
-  quickStatValue: { fontSize: 18, fontWeight: '800' },
-  section: { marginBottom: Spacing.four, gap: Spacing.two },
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: Spacing.one },
-  sectionTitle: { fontSize: 14, fontWeight: '800' },
-  sectionSubTitle: { fontSize: 11, marginTop: 1, fontWeight: '500' },
-  optionRow: {
+  topBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: Spacing.three,
-    borderRadius: 18,
-    justifyContent: 'space-between',
+    paddingHorizontal: Spacing.lg,
+    paddingTop: Spacing.sm,
+    paddingBottom: Spacing.md,
+    gap: Spacing.md,
   },
-  optionInfo: { flex: 1, paddingRight: Spacing.two },
-  optionLabel: { fontSize: 14, fontWeight: '700' },
-  optionSubLabel: { fontSize: 11, marginTop: 2, fontWeight: '500' },
-  autoBackupCard: { padding: Spacing.three, borderRadius: 18, gap: Spacing.two },
-  snapshotChipsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.one + 2 },
-  snapshotChip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
-  snapshotChipText: { fontSize: 11, fontWeight: '700' },
-  dangerRow: { borderWidth: 1, borderColor: 'rgba(239, 68, 68, 0.25)' },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
-  modalContent: { borderTopLeftRadius: 32, borderTopRightRadius: 32, padding: Spacing.four, paddingBottom: Spacing.five },
-  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.four },
-  modalTitle: { fontSize: 18, fontWeight: '800' },
-  modalBody: { gap: Spacing.three },
-  modalInputWrapper: { gap: Spacing.one },
-  profilePreviewRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three, marginBottom: Spacing.one },
-  galleryActionsCol: { flex: 1, gap: 6 },
-  galleryBtn: {
-    flexDirection: 'row',
+  backBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: Radius.md,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 11,
-    paddingHorizontal: Spacing.three,
-    borderRadius: 14,
   },
-  galleryBtnText: { fontSize: 13, fontWeight: '700' },
-  removePhotoBtn: { alignSelf: 'flex-start', paddingVertical: 2 },
-  removePhotoText: { fontSize: 12, fontWeight: '600', color: '#ef4444' },
-  modalInputLabel: { fontSize: 12, fontWeight: '700', color: '#64748b' },
-  modalTextInput: { height: 48, borderWidth: 1.5, borderRadius: 14, paddingHorizontal: Spacing.three, fontSize: 14, fontWeight: '600' },
-  avatarGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two, marginTop: 4 },
-  avatarChoice: { padding: 4, borderRadius: 26, borderWidth: 2, borderColor: 'transparent' },
-  saveBtn: { height: 50, borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginTop: Spacing.two },
-  saveBtnText: { fontSize: 15, fontWeight: '700' },
-  allowanceSubtitle: { fontSize: 13, lineHeight: 19, fontWeight: '500' },
-  presetChipsRow: { flexDirection: 'row', gap: Spacing.two },
-  allowanceChip: { flex: 1, paddingVertical: Spacing.two + 2, borderRadius: 12, alignItems: 'center' },
-  allowanceChipText: { fontSize: 14, fontWeight: '800' },
+  scrollContent: {
+    paddingHorizontal: Spacing.lg,
+    gap: Spacing.base,
+  },
+  groupCard: {
+    gap: Spacing.base,
+  },
+  profileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+  },
+  quickMetrics: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+  },
+  quickCol: {
+    flex: 1,
+    borderRadius: Radius.md,
+    padding: Spacing.md,
+    alignItems: 'center',
+    gap: 2,
+  },
+  sectionLabel: {
+    marginTop: Spacing.xs,
+    marginBottom: -Spacing.sm,
+    paddingHorizontal: 4,
+  },
+  groupedList: {
+    overflow: 'hidden',
+  },
+  rowItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: Spacing.base,
+    paddingVertical: Spacing.md + 2,
+    gap: Spacing.md,
+    minHeight: 60,
+  },
+  rowIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  divider: {
+    height: 1,
+    marginLeft: Spacing.base,
+  },
+  snapshotsBox: {
+    padding: Spacing.base,
+    gap: Spacing.xs,
+  },
+  snapshotChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.sm,
+    marginTop: Spacing.xs,
+  },
+  snapChip: {
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 7,
+    borderRadius: Radius.sm,
+  },
+  dangerCard: {
+    gap: Spacing.md,
+    marginTop: Spacing.xs,
+  },
+  avatarRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.base,
+  },
+  salutationRow: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+  },
+  salChip: {
+    flex: 1,
+    paddingVertical: Spacing.sm + 2,
+    borderRadius: Radius.md,
+    alignItems: 'center',
+  },
+  avatarPresets: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  avatarChoice: {
+    padding: 3,
+    borderRadius: 999,
+  },
+  timeRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: Spacing.sm,
+  },
 });

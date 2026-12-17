@@ -1,0 +1,15 @@
+Read `design.md` completely before modifying any code.
+
+Treat it as the authoritative UI/UX specification for Bitracker.
+
+First inspect the existing project structure, components, navigation, theme, database, business logic and native Android modules.
+
+Implement the redesign screen by screen, starting with the Today Dashboard.
+
+Preserve all existing functionality, offline-first architecture, SQLite data, habit scoring and Android native capabilities.
+
+Build reusable components and centralized design tokens. Support light and dark themes.
+
+Do not redesign randomly, remove existing features, introduce unnecessary dependencies or use placeholder interactions.
+
+After completing each screen, verify its visual consistency, functionality, responsive behavior and edge cases before moving to the next screen.

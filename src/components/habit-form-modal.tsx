@@ -1,37 +1,40 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Modal,
   Platform,
   ScrollView,
   StyleSheet,
   Switch,
-  TextInput,
+  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Spacing } from '@/constants/theme';
+import { AppBottomSheet } from '@/components/ui/app-bottom-sheet';
+import { AppButton } from '@/components/ui/app-button';
+import { AppCard } from '@/components/ui/app-card';
+import { AppInput } from '@/components/ui/app-input';
+import { Radius, Spacing, Typography } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { formatReminderTime, parseReminderTime } from '@/services/notifications';
 import type {
   FrequencyConfig,
   Habit,
+  HabitReward,
   HabitType,
   NewHabitInput,
   TimeOfDay,
 } from '@/types/habit';
-import { formatReminderTime, parseReminderTime } from '@/services/notifications';
-import { formatLocalDate } from '@/utils/date';
+import { formatFrequencyLabel, formatLocalDate } from '@/utils/date';
 
 const EMOJI_OPTIONS = [
   '💧', '💻', '📖', '🏋️‍♂️', '🧠', '🧘', '☀️', '🚶‍♂️',
   '📵', '📱', '📝', '🥗', '🍎', '😴', '🎵', '✅',
 ];
+const REWARD_EMOJI_OPTIONS = ['🎬', '☕', '🎮', '🍰', '🎧', '🛍️', '🌿', '🎁'];
 const COLOR_OPTIONS = [
-  '#0ea5e9', '#6366f1', '#10b981', '#f43f5e',
-  '#f59e0b', '#f97316', '#14b8a6', '#8b5cf6',
+  '#10B981', '#0EA5E9', '#6366F1', '#8B5CF6',
+  '#F43F5E', '#F59E0B', '#F97316', '#14B8A6',
 ];
 const DAYS_OF_WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -78,8 +81,9 @@ export function HabitFormModal({
   const isEditing = Boolean(initialHabit);
 
   const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
   const [selectedEmoji, setSelectedEmoji] = useState('💧');
-  const [selectedColor, setSelectedColor] = useState('#0ea5e9');
+  const [selectedColor, setSelectedColor] = useState('#10B981');
   const [habitType, setHabitType] = useState<HabitType>('boolean');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('anytime');
   const [freqKind, setFreqKind] = useState<FreqKind>('daily');
@@ -92,51 +96,85 @@ export function HabitFormModal({
   const [reminderTime, setReminderTime] = useState('09:00 AM');
   const [showNativePicker, setShowNativePicker] = useState(false);
 
+  // Optional Self-Reward state
+  const [rewardExpanded, setRewardExpanded] = useState(false);
+  const [rewardTitle, setRewardTitle] = useState('');
+  const [rewardIcon, setRewardIcon] = useState('🎬');
+  const [rewardTrigger, setRewardTrigger] = useState<'daily' | 'streak'>('daily');
+  const [rewardMilestone, setRewardMilestone] = useState('7');
+
+  const [saving, setSaving] = useState(false);
+
   useEffect(() => {
     if (!visible) return;
-    setShowNativePicker(false);
+    const timer = setTimeout(() => {
+      setShowNativePicker(false);
+      setSaving(false);
 
-    if (initialHabit) {
-      setName(initialHabit.name);
-      setSelectedEmoji(initialHabit.icon);
-      setSelectedColor(initialHabit.color);
-      setHabitType(initialHabit.habitType);
-      setTimeOfDay(initialHabit.timeOfDay);
-      setProgressTarget(String(initialHabit.progressTarget));
-      setProgressUnit(initialHabit.progressUnit);
-      setReminderEnabled(initialHabit.reminderEnabled);
-      setReminderTime(initialHabit.reminderTime);
+      if (initialHabit) {
+        setName(initialHabit.name);
+        setDescription(initialHabit.description ?? '');
+        setSelectedEmoji(initialHabit.icon);
+        setSelectedColor(initialHabit.color);
+        setHabitType(initialHabit.habitType);
+        setTimeOfDay(initialHabit.timeOfDay);
+        setProgressTarget(String(initialHabit.progressTarget));
+        setProgressUnit(initialHabit.progressUnit);
+        setReminderEnabled(initialHabit.reminderEnabled);
+        setReminderTime(initialHabit.reminderTime);
 
-      const f = initialHabit.frequency;
-      if (f === 'daily') setFreqKind('daily');
-      else if (f === 'weekdays') setFreqKind('weekdays');
-      else if (Array.isArray(f)) {
-        setFreqKind('custom');
-        setCustomDays(f.length > 0 ? f : [1, 3, 5]);
-      } else if (typeof f === 'object' && f !== null) {
-        if (f.type === 'times_per_week') {
-          setFreqKind('times_per_week');
-          setTimesPerWeek(f.count);
-        } else if (f.type === 'interval') {
-          setFreqKind('interval');
-          setIntervalDays(f.everyDays);
+        const f = initialHabit.frequency;
+        if (f === 'daily') setFreqKind('daily');
+        else if (f === 'weekdays') setFreqKind('weekdays');
+        else if (Array.isArray(f)) {
+          setFreqKind('custom');
+          setCustomDays(f.length > 0 ? f : [1, 3, 5]);
+        } else if (typeof f === 'object' && f !== null) {
+          if (f.type === 'times_per_week') {
+            setFreqKind('times_per_week');
+            setTimesPerWeek(f.count);
+          } else if (f.type === 'interval') {
+            setFreqKind('interval');
+            setIntervalDays(f.everyDays);
+          }
         }
+
+        if (initialHabit.reward && initialHabit.reward.title) {
+          setRewardExpanded(true);
+          setRewardTitle(initialHabit.reward.title);
+          setRewardIcon(initialHabit.reward.icon || '🎁');
+          setRewardTrigger(initialHabit.reward.trigger);
+          setRewardMilestone(String(initialHabit.reward.streakMilestone ?? 7));
+        } else {
+          setRewardExpanded(false);
+          setRewardTitle('');
+          setRewardIcon('🎬');
+          setRewardTrigger('daily');
+          setRewardMilestone('7');
+        }
+      } else {
+        setName('');
+        setDescription('');
+        setSelectedEmoji('💧');
+        setSelectedColor('#10B981');
+        setHabitType('boolean');
+        setTimeOfDay('anytime');
+        setFreqKind('daily');
+        setCustomDays([1, 3, 5]);
+        setTimesPerWeek(3);
+        setIntervalDays(2);
+        setProgressTarget('1');
+        setProgressUnit('time');
+        setReminderEnabled(true);
+        setReminderTime('09:00 AM');
+        setRewardExpanded(false);
+        setRewardTitle('');
+        setRewardIcon('🎬');
+        setRewardTrigger('daily');
+        setRewardMilestone('7');
       }
-    } else {
-      setName('');
-      setSelectedEmoji('💧');
-      setSelectedColor('#0ea5e9');
-      setHabitType('boolean');
-      setTimeOfDay('anytime');
-      setFreqKind('daily');
-      setCustomDays([1, 3, 5]);
-      setTimesPerWeek(3);
-      setIntervalDays(2);
-      setProgressTarget('1');
-      setProgressUnit('time');
-      setReminderEnabled(true);
-      setReminderTime('09:00 AM');
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [visible, initialHabit]);
 
   const handleSelectHabitType = (nextType: HabitType) => {
@@ -159,7 +197,7 @@ export function HabitFormModal({
 
   const toggleCustomDay = (dayIndex: number) => {
     if (customDays.includes(dayIndex)) {
-      if (customDays.length === 1) return; // keep at least 1 day selected
+      if (customDays.length === 1) return;
       setCustomDays(customDays.filter((d) => d !== dayIndex));
     } else {
       setCustomDays([...customDays, dayIndex].sort((a, b) => a - b));
@@ -179,16 +217,14 @@ export function HabitFormModal({
     return d;
   };
 
-  const handleSubmit = async () => {
-    if (!name.trim()) return;
-
-    let frequency: FrequencyConfig = 'daily';
-    if (freqKind === 'weekdays') frequency = 'weekdays';
-    else if (freqKind === 'custom') frequency = customDays;
-    else if (freqKind === 'times_per_week') {
-      frequency = { type: 'times_per_week', count: Math.max(1, Math.min(7, timesPerWeek)) };
-    } else if (freqKind === 'interval') {
-      frequency = {
+  const resolvedFrequency: FrequencyConfig = useMemo(() => {
+    if (freqKind === 'weekdays') return 'weekdays';
+    if (freqKind === 'custom') return customDays;
+    if (freqKind === 'times_per_week') {
+      return { type: 'times_per_week', count: Math.max(1, Math.min(7, timesPerWeek)) };
+    }
+    if (freqKind === 'interval') {
+      return {
         type: 'interval',
         everyDays: Math.max(2, Math.min(30, intervalDays)),
         anchorDate:
@@ -201,621 +237,672 @@ export function HabitFormModal({
             : formatLocalDate(),
       };
     }
+    return 'daily';
+  }, [freqKind, customDays, timesPerWeek, intervalDays, initialHabit]);
 
-    const parsedTarget = parseInt(progressTarget, 10);
-    const finalTarget =
-      habitType === 'boolean'
-        ? 1
-        : habitType === 'quit'
-          ? Number.isNaN(parsedTarget)
-            ? 0
-            : Math.max(0, parsedTarget)
-          : Number.isNaN(parsedTarget)
-            ? 1
-            : Math.max(1, parsedTarget);
+  const isNameValid = name.trim().length > 0;
 
-    await onSave({
-      name: name.trim(),
-      icon: selectedEmoji,
-      color: selectedColor,
-      habitType,
-      goalOperator: habitType === 'quit' ? 'at_most' : 'at_least',
-      frequency,
-      timeOfDay,
-      reminderEnabled,
-      reminderTime,
-      progressTarget: finalTarget,
-      progressUnit: progressUnit.trim() || (habitType === 'timer' ? 'mins' : 'times'),
-    });
-    onClose();
+  const handleSubmit = async () => {
+    if (!isNameValid || saving) return;
+    setSaving(true);
+    try {
+      const parsedTarget = parseInt(progressTarget, 10);
+      const finalTarget =
+        habitType === 'boolean'
+          ? 1
+          : habitType === 'quit'
+            ? Number.isNaN(parsedTarget)
+              ? 0
+              : Math.max(0, parsedTarget)
+            : Number.isNaN(parsedTarget)
+              ? 1
+              : Math.max(1, parsedTarget);
+
+      let reward: HabitReward | undefined;
+      if (rewardTitle.trim()) {
+        const parsedMs = parseInt(rewardMilestone, 10);
+        reward = {
+          title: rewardTitle.trim(),
+          icon: rewardIcon || '🎁',
+          trigger: rewardTrigger,
+          streakMilestone:
+            rewardTrigger === 'streak'
+              ? Math.max(1, Number.isNaN(parsedMs) ? 7 : parsedMs)
+              : undefined,
+        };
+      }
+
+      await onSave({
+        name: name.trim(),
+        description: description.trim() || undefined,
+        icon: selectedEmoji,
+        color: selectedColor,
+        habitType,
+        goalOperator: habitType === 'quit' ? 'at_most' : 'at_least',
+        frequency: resolvedFrequency,
+        timeOfDay,
+        reminderEnabled,
+        reminderTime,
+        progressTarget: finalTarget,
+        progressUnit: progressUnit.trim() || (habitType === 'timer' ? 'mins' : 'times'),
+        reward,
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
-    <Modal
+    <AppBottomSheet
       visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
+      onClose={onClose}
+      title={isEditing ? 'Edit Habit' : 'New Habit'}
+      subtitle={isEditing ? 'Update schedule, target, reminder or reward' : 'Build a sustainable daily routine'}
+      dismissOnBackdrop={!name.trim()}
+      footer={
+        <AppButton
+          label={isEditing ? 'Save Changes' : 'Create Habit'}
+          onPress={handleSubmit}
+          disabled={!isNameValid}
+          loading={saving}
+          variant="primary"
+          accentColor={selectedColor}
+        />
+      }
     >
-      <View style={styles.modalOverlay}>
-        <ThemedView type="background" style={styles.modalContent}>
-          <View style={styles.modalHeader}>
-            <ThemedText style={styles.modalTitle}>
-              {isEditing ? 'Edit Habit' : 'New Habit'}
-            </ThemedText>
-            <TouchableOpacity onPress={onClose}>
-              <Ionicons name="close-circle" color={theme.textSecondary} size={26} />
-            </TouchableOpacity>
-          </View>
+      <View style={styles.formBody}>
+        {/* 1. Habit Identity */}
+        <AppInput
+          label="Habit Name"
+          placeholder="Drink 8 glasses of water, Deep study..."
+          value={name}
+          onChangeText={setName}
+        />
 
-          <ScrollView showsVerticalScrollIndicator={false}>
-            {/* Name */}
-            <View style={styles.modalInputWrapper}>
-              <ThemedText style={styles.modalInputLabel}>HABIT NAME</ThemedText>
-              <TextInput
+        <AppInput
+          label="Description (optional)"
+          placeholder="Short cue or reason why this matters"
+          value={description}
+          onChangeText={setDescription}
+        />
+
+        <View style={styles.sectionBlock}>
+          <Text style={[Typography.meta, { color: theme.textPrimary }]}>Icon & Accent Color</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.emojiRow}
+          >
+            {EMOJI_OPTIONS.map((emoji) => (
+              <TouchableOpacity
+                key={emoji}
+                onPress={() => setSelectedEmoji(emoji)}
                 style={[
-                  styles.modalTextInput,
-                  { color: theme.text, borderColor: theme.backgroundSelected },
+                  styles.emojiChip,
+                  {
+                    backgroundColor:
+                      selectedEmoji === emoji ? selectedColor + '22' : theme.subtle,
+                    borderColor: selectedEmoji === emoji ? selectedColor : 'transparent',
+                  },
                 ]}
-                placeholder="Deep study, drink water, limit scrolling..."
-                placeholderTextColor={theme.textSecondary}
-                value={name}
-                onChangeText={setName}
+              >
+                <Text style={{ fontSize: 20 }}>{emoji}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+
+          <View style={styles.colorRow}>
+            {COLOR_OPTIONS.map((color) => (
+              <TouchableOpacity
+                key={color}
+                onPress={() => setSelectedColor(color)}
+                style={[
+                  styles.colorDot,
+                  { backgroundColor: color },
+                  selectedColor === color && {
+                    borderWidth: 3,
+                    borderColor: theme.textPrimary,
+                  },
+                ]}
+              />
+            ))}
+          </View>
+        </View>
+
+        {/* 2. Habit Type */}
+        <View style={styles.sectionBlock}>
+          <Text style={[Typography.meta, { color: theme.textPrimary }]}>Habit Type</Text>
+          <View style={styles.typeGrid}>
+            {HABIT_TYPE_OPTIONS.map((opt) => {
+              const active = habitType === opt.id;
+              return (
+                <TouchableOpacity
+                  key={opt.id}
+                  onPress={() => handleSelectHabitType(opt.id)}
+                  style={[
+                    styles.typeCard,
+                    {
+                      backgroundColor: active ? selectedColor + '16' : theme.subtle,
+                      borderColor: active ? selectedColor : theme.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      Typography.meta,
+                      { color: active ? selectedColor : theme.textPrimary },
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
+                  <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                    {opt.sub}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
+        {/* 3. Type-Specific Target */}
+        {habitType !== 'boolean' && (
+          <View style={styles.sectionBlock}>
+            <View style={styles.targetRow}>
+              <AppInput
+                label={
+                  habitType === 'quit'
+                    ? 'Daily Max Limit'
+                    : habitType === 'timer'
+                      ? 'Target Minutes'
+                      : 'Target Amount'
+                }
+                keyboardType="number-pad"
+                value={progressTarget}
+                onChangeText={setProgressTarget}
+                containerStyle={{ flex: 1 }}
+              />
+              <AppInput
+                label="Unit"
+                placeholder="glasses, mins..."
+                value={progressUnit}
+                onChangeText={setProgressUnit}
+                containerStyle={{ flex: 1.2 }}
               />
             </View>
-
-            {/* Habit Mode */}
-            <View style={styles.modalInputWrapper}>
-              <ThemedText style={styles.modalInputLabel}>HABIT TYPE</ThemedText>
-              <View style={styles.modeGrid}>
-                {HABIT_TYPE_OPTIONS.map((opt) => {
-                  const active = habitType === opt.id;
-                  return (
-                    <TouchableOpacity
-                      key={opt.id}
-                      onPress={() => handleSelectHabitType(opt.id)}
-                      style={[
-                        styles.modeCard,
-                        { borderColor: active ? selectedColor : theme.backgroundSelected },
-                        active && { backgroundColor: selectedColor + '16' },
-                      ]}
-                    >
-                      <ThemedText
-                        style={[
-                          styles.modeTitle,
-                          active && { color: selectedColor },
-                        ]}
-                      >
-                        {opt.label}
-                      </ThemedText>
-                      <ThemedText themeColor="textSecondary" style={styles.modeSub}>
-                        {opt.sub}
-                      </ThemedText>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
-
-            {/* Icon & Color */}
-            <View style={styles.modalInputWrapper}>
-              <ThemedText style={styles.modalInputLabel}>ICON & COLOR</ThemedText>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.horizontalScroll}
-              >
-                {EMOJI_OPTIONS.map((emoji) => (
-                  <TouchableOpacity
-                    key={emoji}
-                    onPress={() => setSelectedEmoji(emoji)}
-                    style={[
-                      styles.emojiPickerItem,
-                      selectedEmoji === emoji && { backgroundColor: theme.backgroundSelected },
-                    ]}
-                  >
-                    <ThemedText style={{ fontSize: 20 }}>{emoji}</ThemedText>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-
-              <View style={styles.colorPalette}>
-                {COLOR_OPTIONS.map((color) => (
-                  <TouchableOpacity
-                    key={color}
-                    onPress={() => setSelectedColor(color)}
-                    style={[
-                      styles.colorBall,
-                      { backgroundColor: color },
-                      selectedColor === color && styles.colorBallSelected,
-                    ]}
-                  />
-                ))}
-              </View>
-            </View>
-
-            {/* Target & Unit (shown for non-boolean habits) */}
-            {habitType !== 'boolean' && (
-              <View style={styles.modalInputWrapper}>
-                <ThemedText style={styles.modalInputLabel}>
-                  {habitType === 'quit'
-                    ? 'DAILY MAX LIMIT (0 = ZERO TOLERANCE)'
-                    : habitType === 'timer'
-                      ? 'DAILY FOCUS TARGET (MINUTES)'
-                      : 'GOAL TARGET & UNIT'}
-                </ThemedText>
-                <View style={styles.targetRow}>
-                  <TextInput
-                    style={[
-                      styles.modalTextInput,
-                      styles.targetValueInput,
-                      { color: theme.text, borderColor: theme.backgroundSelected },
-                    ]}
-                    keyboardType="number-pad"
-                    value={progressTarget}
-                    onChangeText={setProgressTarget}
-                  />
-                  <TextInput
-                    style={[
-                      styles.modalTextInput,
-                      styles.targetUnitInput,
-                      { color: theme.text, borderColor: theme.backgroundSelected },
-                    ]}
-                    placeholder="mins, glasses, pages..."
-                    placeholderTextColor={theme.textSecondary}
-                    value={progressUnit}
-                    onChangeText={setProgressUnit}
-                  />
-                </View>
-              </View>
+            {habitType === 'quit' && (
+              <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                Staying at or below {progressTarget || '0'} {progressUnit || 'slips'} counts as a clean day; exceeding it marks a slip.
+              </Text>
             )}
+          </View>
+        )}
 
-            {/* Time of Day */}
-            <View style={styles.modalInputWrapper}>
-              <ThemedText style={styles.modalInputLabel}>ROUTINE BLOCK</ThemedText>
-              <View style={styles.segmentedControl}>
-                {TIME_OF_DAY_OPTIONS.map((slot) => {
-                  const active = timeOfDay === slot.id;
-                  return (
-                    <TouchableOpacity
-                      key={slot.id}
-                      onPress={() => setTimeOfDay(slot.id)}
+        {/* 4. Routine Block */}
+        <View style={styles.sectionBlock}>
+          <Text style={[Typography.meta, { color: theme.textPrimary }]}>Routine Block</Text>
+          <View style={[styles.segmented, { backgroundColor: theme.subtle }]}>
+            {TIME_OF_DAY_OPTIONS.map((slot) => {
+              const active = timeOfDay === slot.id;
+              return (
+                <TouchableOpacity
+                  key={slot.id}
+                  onPress={() => setTimeOfDay(slot.id)}
+                  style={[
+                    styles.segItem,
+                    active && { backgroundColor: selectedColor },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      Typography.micro,
+                      { color: active ? '#FFFFFF' : theme.textSecondary },
+                    ]}
+                  >
+                    {slot.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
+        {/* 5. Frequency */}
+        <View style={styles.sectionBlock}>
+          <View style={styles.labelRow}>
+            <Text style={[Typography.meta, { color: theme.textPrimary }]}>Frequency</Text>
+            <Text style={[Typography.micro, { color: selectedColor }]}>
+              {formatFrequencyLabel(resolvedFrequency)}
+            </Text>
+          </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.freqRow}
+          >
+            {(
+              [
+                { id: 'daily', label: 'Daily' },
+                { id: 'weekdays', label: 'Weekdays' },
+                { id: 'custom', label: 'Custom Days' },
+                { id: 'times_per_week', label: 'X / Week' },
+                { id: 'interval', label: 'Every N Days' },
+              ] as const
+            ).map((item) => {
+              const active = freqKind === item.id;
+              return (
+                <TouchableOpacity
+                  key={item.id}
+                  onPress={() => setFreqKind(item.id)}
+                  style={[
+                    styles.freqChip,
+                    {
+                      backgroundColor: active ? selectedColor : theme.subtle,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      Typography.micro,
+                      { color: active ? '#FFFFFF' : theme.textSecondary },
+                    ]}
+                  >
+                    {item.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          {freqKind === 'custom' && (
+            <View style={styles.customDaysRow}>
+              {DAYS_OF_WEEK.map((dayName, idx) => {
+                const active = customDays.includes(idx);
+                return (
+                  <TouchableOpacity
+                    key={dayName}
+                    onPress={() => toggleCustomDay(idx)}
+                    style={[
+                      styles.dayCircle,
+                      {
+                        backgroundColor: active ? selectedColor : theme.subtle,
+                      },
+                    ]}
+                  >
+                    <Text
                       style={[
-                        styles.segmentButton,
-                        active && { backgroundColor: selectedColor },
+                        Typography.micro,
+                        { color: active ? '#FFFFFF' : theme.textSecondary },
                       ]}
                     >
-                      <ThemedText
-                        style={[
-                          styles.segmentText,
-                          active && { color: '#ffffff' },
-                        ]}
-                      >
-                        {slot.label}
-                      </ThemedText>
-                    </TouchableOpacity>
-                  );
-                })}
+                      {dayName[0]}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          )}
+
+          {freqKind === 'times_per_week' && (
+            <AppCard subtle style={styles.stepperCard}>
+              <Text style={[Typography.meta, { color: theme.textPrimary }]}>
+                Days per week
+              </Text>
+              <View style={styles.stepperControls}>
+                <TouchableOpacity
+                  onPress={() => setTimesPerWeek((v) => Math.max(1, v - 1))}
+                  style={[styles.stepBtn, { backgroundColor: theme.surface }]}
+                >
+                  <Ionicons name="remove" size={16} color={theme.textPrimary} />
+                </TouchableOpacity>
+                <Text style={[Typography.cardTitle, Typography.tabular, { color: theme.textPrimary }]}>
+                  {timesPerWeek}x
+                </Text>
+                <TouchableOpacity
+                  onPress={() => setTimesPerWeek((v) => Math.min(7, v + 1))}
+                  style={[styles.stepBtn, { backgroundColor: theme.surface }]}
+                >
+                  <Ionicons name="add" size={16} color={theme.textPrimary} />
+                </TouchableOpacity>
               </View>
+            </AppCard>
+          )}
+
+          {freqKind === 'interval' && (
+            <AppCard subtle style={styles.stepperCard}>
+              <Text style={[Typography.meta, { color: theme.textPrimary }]}>Repeat every</Text>
+              <View style={styles.stepperControls}>
+                <TouchableOpacity
+                  onPress={() => setIntervalDays((v) => Math.max(2, v - 1))}
+                  style={[styles.stepBtn, { backgroundColor: theme.surface }]}
+                >
+                  <Ionicons name="remove" size={16} color={theme.textPrimary} />
+                </TouchableOpacity>
+                <Text style={[Typography.cardTitle, Typography.tabular, { color: theme.textPrimary }]}>
+                  {intervalDays}d
+                </Text>
+                <TouchableOpacity
+                  onPress={() => setIntervalDays((v) => Math.min(30, v + 1))}
+                  style={[styles.stepBtn, { backgroundColor: theme.surface }]}
+                >
+                  <Ionicons name="add" size={16} color={theme.textPrimary} />
+                </TouchableOpacity>
+              </View>
+            </AppCard>
+          )}
+        </View>
+
+        {/* 6. Reminder */}
+        <AppCard subtle style={styles.reminderCard}>
+          <View style={styles.labelRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name="notifications-outline" size={17} color={theme.textPrimary} />
+              <Text style={[Typography.meta, { color: theme.textPrimary }]}>
+                Habit Reminder
+              </Text>
             </View>
+            <Switch
+              value={reminderEnabled}
+              onValueChange={setReminderEnabled}
+              trackColor={{ false: theme.border, true: selectedColor }}
+            />
+          </View>
 
-            {/* Frequency */}
-            <View style={styles.modalInputWrapper}>
-              <ThemedText style={styles.modalInputLabel}>FREQUENCY</ThemedText>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.freqTabsRow}
-              >
-                {(
-                  [
-                    { id: 'daily', label: 'Daily' },
-                    { id: 'weekdays', label: 'Weekdays' },
-                    { id: 'custom', label: 'Custom Days' },
-                    { id: 'times_per_week', label: 'X / Week' },
-                    { id: 'interval', label: 'Every N Days' },
-                  ] as const
-                ).map((item) => {
-                  const active = freqKind === item.id;
-                  return (
-                    <TouchableOpacity
-                      key={item.id}
-                      onPress={() => setFreqKind(item.id)}
-                      style={[
-                        styles.freqPill,
-                        {
-                          backgroundColor: active
-                            ? selectedColor
-                            : theme.backgroundElement,
-                        },
-                      ]}
-                    >
-                      <ThemedText
-                        style={[
-                          styles.freqPillText,
-                          active && { color: '#ffffff' },
-                        ]}
-                      >
-                        {item.label}
-                      </ThemedText>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-
-              {freqKind === 'custom' && (
-                <View style={styles.customDaysGrid}>
-                  {DAYS_OF_WEEK.map((dayName, index) => {
-                    const isActive = customDays.includes(index);
-                    return (
-                      <TouchableOpacity
-                        key={dayName}
-                        onPress={() => toggleCustomDay(index)}
-                        style={[
-                          styles.dayBox,
-                          isActive && { backgroundColor: selectedColor },
-                          { borderColor: theme.backgroundSelected },
-                        ]}
-                      >
-                        <ThemedText
-                          style={[
-                            styles.dayText,
-                            isActive && { color: '#ffffff', fontWeight: '700' },
-                          ]}
-                        >
-                          {dayName[0]}
-                        </ThemedText>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              )}
-
-              {freqKind === 'times_per_week' && (
-                <View style={[styles.stepperCard, { backgroundColor: theme.backgroundElement }]}>
-                  <ThemedText style={styles.stepperLabel}>Target days per week</ThemedText>
-                  <View style={styles.stepperControls}>
-                    <TouchableOpacity
-                      onPress={() => setTimesPerWeek((v) => Math.max(1, v - 1))}
-                      style={styles.stepperBtn}
-                    >
-                      <Ionicons name="remove" size={18} color={theme.text} />
-                    </TouchableOpacity>
-                    <ThemedText style={styles.stepperVal}>{timesPerWeek}x</ThemedText>
-                    <TouchableOpacity
-                      onPress={() => setTimesPerWeek((v) => Math.min(7, v + 1))}
-                      style={styles.stepperBtn}
-                    >
-                      <Ionicons name="add" size={18} color={theme.text} />
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-
-              {freqKind === 'interval' && (
-                <View style={[styles.stepperCard, { backgroundColor: theme.backgroundElement }]}>
-                  <ThemedText style={styles.stepperLabel}>Repeat every</ThemedText>
-                  <View style={styles.stepperControls}>
-                    <TouchableOpacity
-                      onPress={() => setIntervalDays((v) => Math.max(2, v - 1))}
-                      style={styles.stepperBtn}
-                    >
-                      <Ionicons name="remove" size={18} color={theme.text} />
-                    </TouchableOpacity>
-                    <ThemedText style={styles.stepperVal}>{intervalDays}d</ThemedText>
-                    <TouchableOpacity
-                      onPress={() => setIntervalDays((v) => Math.min(30, v + 1))}
-                      style={styles.stepperBtn}
-                    >
-                      <Ionicons name="add" size={18} color={theme.text} />
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-            </View>
-
-            {/* Reminder */}
-            <View style={styles.modalInputWrapper}>
-              <View style={styles.reminderHeaderRow}>
-                <ThemedText style={styles.modalInputLabel}>REMINDER</ThemedText>
-                <Switch
-                  value={reminderEnabled}
-                  onValueChange={setReminderEnabled}
-                  trackColor={{ false: '#cbd5e1', true: selectedColor }}
-                />
+          {reminderEnabled && (
+            <>
+              <View style={styles.timeRow}>
+                <TouchableOpacity
+                  onPress={() => shiftReminderMinutes(-15)}
+                  style={[styles.timeStepBtn, { backgroundColor: theme.surface }]}
+                >
+                  <Text style={[Typography.micro, { color: theme.textPrimary }]}>-15m</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => DateTimePicker && setShowNativePicker((v) => !v)}
+                  style={[styles.timeCenterBtn, { backgroundColor: theme.surface }]}
+                >
+                  <Text style={[Typography.cardTitle, Typography.tabular, { color: theme.textPrimary }]}>
+                    {reminderTime}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => shiftReminderMinutes(15)}
+                  style={[styles.timeStepBtn, { backgroundColor: theme.surface }]}
+                >
+                  <Text style={[Typography.micro, { color: theme.textPrimary }]}>+15m</Text>
+                </TouchableOpacity>
               </View>
 
-              {reminderEnabled && (
-                <View style={[styles.timePickerRow, { borderColor: theme.backgroundSelected }]}>
-                  <TouchableOpacity
-                    onPress={() => shiftReminderMinutes(-15)}
-                    style={styles.timeStepBtn}
-                  >
-                    <ThemedText style={styles.timeStepText}>-15m</ThemedText>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    onPress={() => {
-                      if (DateTimePicker) setShowNativePicker((v) => !v);
-                    }}
-                    style={styles.timeDisplayBtn}
-                  >
-                    <Ionicons name="alarm-outline" size={16} color={selectedColor} />
-                    <ThemedText style={styles.timeDisplayText}>{reminderTime}</ThemedText>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    onPress={() => shiftReminderMinutes(15)}
-                    style={styles.timeStepBtn}
-                  >
-                    <ThemedText style={styles.timeStepText}>+15m</ThemedText>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {reminderEnabled && showNativePicker && DateTimePicker && (
+              {showNativePicker && DateTimePicker && (
                 <DateTimePicker
                   value={getPickerDate()}
                   mode="time"
-                  display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-                  onChange={(_event: any, selectedDate?: Date) => {
-                    if (Platform.OS === 'android') {
-                      setShowNativePicker(false);
-                    }
-                    if (selectedDate) {
+                  is24Hour={false}
+                  onChange={(_e: any, selected?: Date) => {
+                    if (Platform.OS === 'android') setShowNativePicker(false);
+                    if (selected) {
                       setReminderTime(
-                        formatReminderTime(
-                          selectedDate.getHours(),
-                          selectedDate.getMinutes()
-                        )
+                        formatReminderTime(selected.getHours(), selected.getMinutes())
                       );
                     }
                   }}
                 />
               )}
-            </View>
+            </>
+          )}
+        </AppCard>
 
-            <TouchableOpacity
-              style={[
-                styles.modalSaveButton,
-                { backgroundColor: name.trim() ? selectedColor : '#94a3b8' },
-              ]}
-              disabled={!name.trim()}
-              onPress={handleSubmit}
-            >
-              <ThemedText style={styles.saveBtnText}>
-                {isEditing ? 'Save Changes' : 'Create Habit'}
-              </ThemedText>
-            </TouchableOpacity>
-          </ScrollView>
-        </ThemedView>
+        {/* 7. Optional Self-Reward (Collapsible) */}
+        <AppCard subtle style={styles.rewardCard}>
+          <TouchableOpacity
+            onPress={() => setRewardExpanded((e) => !e)}
+            style={styles.labelRow}
+            accessibilityRole="button"
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name="gift-outline" size={18} color={theme.reward} />
+              <View>
+                <Text style={[Typography.meta, { color: theme.textPrimary }]}>
+                  Add a Self-Reward (Optional)
+                </Text>
+                <Text style={[Typography.micro, { color: theme.textSecondary }]}>
+                  {rewardTitle.trim()
+                    ? `${rewardIcon} ${rewardTitle.trim()}`
+                    : 'e.g., Watch a movie after finishing'}
+                </Text>
+              </View>
+            </View>
+            <Ionicons
+              name={rewardExpanded ? 'chevron-up' : 'chevron-down'}
+              size={18}
+              color={theme.textSecondary}
+            />
+          </TouchableOpacity>
+
+          {rewardExpanded && (
+            <View style={styles.rewardFields}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.emojiRow}
+              >
+                {REWARD_EMOJI_OPTIONS.map((em) => (
+                  <TouchableOpacity
+                    key={em}
+                    onPress={() => setRewardIcon(em)}
+                    style={[
+                      styles.emojiChip,
+                      {
+                        backgroundColor:
+                          rewardIcon === em ? theme.rewardSoft : theme.surface,
+                        borderColor: rewardIcon === em ? theme.reward : 'transparent',
+                      },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 18 }}>{em}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+
+              <AppInput
+                label="Real-life treat"
+                placeholder="e.g., Watch a favorite movie, Iced coffee..."
+                value={rewardTitle}
+                onChangeText={setRewardTitle}
+                helperText="Personal self-reward — unlocked when you hit the target below."
+              />
+
+              <View style={styles.rewardTriggerRow}>
+                <TouchableOpacity
+                  onPress={() => setRewardTrigger('daily')}
+                  style={[
+                    styles.freqChip,
+                    {
+                      flex: 1,
+                      alignItems: 'center',
+                      backgroundColor:
+                        rewardTrigger === 'daily' ? theme.reward : theme.surface,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      Typography.micro,
+                      { color: rewardTrigger === 'daily' ? '#FFFFFF' : theme.textSecondary },
+                    ]}
+                  >
+                    Daily Target Hit
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setRewardTrigger('streak')}
+                  style={[
+                    styles.freqChip,
+                    {
+                      flex: 1,
+                      alignItems: 'center',
+                      backgroundColor:
+                        rewardTrigger === 'streak' ? theme.reward : theme.surface,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      Typography.micro,
+                      { color: rewardTrigger === 'streak' ? '#FFFFFF' : theme.textSecondary },
+                    ]}
+                  >
+                    Streak Milestone
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {rewardTrigger === 'streak' && (
+                <AppInput
+                  label="Streak milestone value"
+                  keyboardType="number-pad"
+                  value={rewardMilestone}
+                  onChangeText={setRewardMilestone}
+                />
+              )}
+            </View>
+          )}
+        </AppCard>
       </View>
-    </Modal>
+    </AppBottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'flex-end',
+  formBody: {
+    gap: Spacing.base,
   },
-  modalContent: {
-    borderTopLeftRadius: 32,
-    borderTopRightRadius: 32,
-    padding: Spacing.four,
-    maxHeight: '92%',
+  sectionBlock: {
+    gap: Spacing.sm,
   },
-  modalHeader: {
+  labelRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: Spacing.three,
   },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: '800',
+  emojiRow: {
+    gap: Spacing.sm,
+    paddingVertical: 2,
   },
-  modalInputWrapper: {
-    marginBottom: Spacing.three,
-  },
-  modalInputLabel: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#64748b',
-    marginBottom: Spacing.one + 2,
-    letterSpacing: 0.5,
-  },
-  modalTextInput: {
-    height: 46,
+  emojiChip: {
+    width: 42,
+    height: 42,
+    borderRadius: Radius.md,
     borderWidth: 1.5,
-    borderRadius: 14,
-    paddingHorizontal: Spacing.three,
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  modeGrid: {
-    flexDirection: 'row',
-    gap: Spacing.two,
-  },
-  modeCard: {
-    flex: 1,
-    borderWidth: 1.5,
-    borderRadius: 12,
-    paddingVertical: Spacing.two,
     alignItems: 'center',
-  },
-  modeTitle: {
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  modeSub: {
-    fontSize: 10,
-    fontWeight: '600',
-  },
-  horizontalScroll: {
-    paddingVertical: Spacing.one,
-    gap: Spacing.two,
-  },
-  emojiPickerItem: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
     justifyContent: 'center',
-    alignItems: 'center',
   },
-  colorPalette: {
+  colorRow: {
     flexDirection: 'row',
-    gap: Spacing.two,
-    marginTop: Spacing.two,
-    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    paddingTop: 4,
   },
-  colorBall: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+  colorDot: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
   },
-  colorBallSelected: {
-    borderWidth: 2,
-    borderColor: '#ffffff',
-    transform: [{ scale: 1.15 }],
+  typeGrid: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+  },
+  typeCard: {
+    flex: 1,
+    paddingVertical: Spacing.sm + 2,
+    borderRadius: Radius.md,
+    borderWidth: 1.5,
+    alignItems: 'center',
   },
   targetRow: {
     flexDirection: 'row',
-    gap: Spacing.two,
+    gap: Spacing.sm,
   },
-  targetValueInput: {
-    width: 76,
-    textAlign: 'center',
-  },
-  targetUnitInput: {
-    flex: 1,
-  },
-  segmentedControl: {
+  segmented: {
     flexDirection: 'row',
-    borderRadius: 12,
-    backgroundColor: 'rgba(148, 163, 184, 0.08)',
-    padding: Spacing.half,
-    height: 42,
+    padding: 4,
+    borderRadius: Radius.md,
+    gap: 4,
   },
-  segmentButton: {
+  segItem: {
     flex: 1,
-    borderRadius: 9,
-    justifyContent: 'center',
+    paddingVertical: Spacing.sm,
+    borderRadius: Radius.sm,
     alignItems: 'center',
   },
-  segmentText: {
-    fontSize: 12,
-    fontWeight: '700',
+  freqRow: {
+    gap: Spacing.sm,
   },
-  freqTabsRow: {
-    gap: Spacing.two,
-    paddingVertical: Spacing.half,
+  freqChip: {
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    borderRadius: Radius.pill,
   },
-  freqPill: {
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.one + 2,
-    borderRadius: 10,
-  },
-  freqPillText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  customDaysGrid: {
+  customDaysRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginTop: Spacing.two,
+    gap: 6,
   },
-  dayBox: {
-    width: 38,
+  dayCircle: {
+    flex: 1,
     height: 38,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    justifyContent: 'center',
+    borderRadius: Radius.sm,
     alignItems: 'center',
-  },
-  dayText: {
-    fontSize: 12,
-    fontWeight: '600',
+    justifyContent: 'center',
   },
   stepperCard: {
-    marginTop: Spacing.two,
-    borderRadius: 14,
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.two,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-  },
-  stepperLabel: {
-    fontSize: 13,
-    fontWeight: '600',
+    padding: Spacing.md,
   },
   stepperControls: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.two,
+    gap: Spacing.md,
   },
-  stepperBtn: {
-    width: 32,
-    height: 32,
+  stepBtn: {
+    width: 34,
+    height: 34,
     borderRadius: 10,
-    backgroundColor: 'rgba(148, 163, 184, 0.14)',
+    alignItems: 'center',
     justifyContent: 'center',
-    alignItems: 'center',
   },
-  stepperVal: {
-    minWidth: 36,
-    textAlign: 'center',
-    fontSize: 15,
-    fontWeight: '800',
+  reminderCard: {
+    gap: Spacing.md,
   },
-  reminderHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  timePickerRow: {
-    marginTop: Spacing.one,
+  timeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    borderWidth: 1.5,
-    borderRadius: 14,
-    paddingHorizontal: Spacing.two,
-    height: 48,
+    gap: Spacing.sm,
   },
   timeStepBtn: {
-    paddingHorizontal: Spacing.two,
-    paddingVertical: Spacing.one,
-    borderRadius: 8,
-    backgroundColor: 'rgba(148, 163, 184, 0.12)',
-  },
-  timeStepText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  timeDisplayBtn: {
-    flexDirection: 'row',
+    paddingHorizontal: Spacing.md,
+    height: 40,
+    borderRadius: Radius.sm,
     alignItems: 'center',
-    gap: Spacing.one + 2,
-    paddingHorizontal: Spacing.three,
-  },
-  timeDisplayText: {
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  modalSaveButton: {
-    height: 52,
-    borderRadius: 16,
     justifyContent: 'center',
-    alignItems: 'center',
-    marginTop: Spacing.two,
-    marginBottom: Spacing.four,
   },
-  saveBtnText: {
-    color: '#ffffff',
-    fontSize: 15,
-    fontWeight: '700',
+  timeCenterBtn: {
+    flex: 1,
+    height: 40,
+    borderRadius: Radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rewardCard: {
+    gap: Spacing.md,
+  },
+  rewardFields: {
+    gap: Spacing.md,
+    paddingTop: Spacing.xs,
+  },
+  rewardTriggerRow: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
   },
 });
